@@ -1234,7 +1234,7 @@ async def _start_temperature_backfill(hass, connection, msg, *, dry_run: bool):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/ecodan_increment_trace_export",
-    vol.Required("dates"): vol.All([str], vol.Length(min=1, max=4)),
+    vol.Required("dates"): vol.All([str], vol.Length(min=1, max=7)),
     vol.Required("equipment_id"): str, vol.Required("state_entity"): str,
 })
 @websocket_api.require_admin

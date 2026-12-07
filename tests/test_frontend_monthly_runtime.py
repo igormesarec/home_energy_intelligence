@@ -210,13 +210,31 @@ panel.shadowRoot={querySelector:s=>({' .unused':null,'.evidence-export-equipment
     assert 'invalid_export' in result['error'] and 'bad range' in result['error']
 
 
-def test_october_increment_trace_download_uses_four_selected_dates():
-    output = run_panel(r"""
-(async()=>{panel.shadowRoot={querySelector:s=>({'.evidence-export-equipment':{value:'hp'},'.evidence-export-entity':{value:'sensor.operation'},'.evidence-export-start':{value:'2026-10-01'},'.evidence-export-end':{value:'2026-10-31'}}[s])};panel.render=()=>{};let request;global.document={createElement:()=>({click:()=>{}})};global.URL={createObjectURL:()=>'',revokeObjectURL:()=>{}};panel._hass={callWS:async msg=>(request=msg,{json:'{}',filename:'trace.json'})};await panel.downloadEcodanEvidence(true);process.stdout.write(JSON.stringify(request));})();
-""", {})
-    request = json.loads(output)
-    assert request['type'] == 'home_energy_intelligence/ecodan_increment_trace_export'
-    assert request['dates'] == ['2026-10-22', '2026-10-26', '2026-10-27', '2026-10-29']
+@pytest.mark.parametrize("start,end,expected", [
+    ("2026-11-13", "2026-11-13", ["2026-11-13"]),
+    ("2026-10-24", "2026-10-26", ["2026-10-24", "2026-10-25", "2026-10-26"]),
+    ("2026-10-22", "2026-10-28", [f"2026-10-{day:02}" for day in range(22, 29)]),
+    ("2026-10-29", "2026-10-29", ["2026-10-29"]),
+])
+def test_increment_trace_download_uses_selected_dates(start, end, expected):
+    result = json.loads(run_panel(r"""
+(async()=>{panel.shadowRoot={querySelector:s=>({'.evidence-export-equipment':{value:'hp'},'.evidence-export-entity':{value:'sensor.operation'},'.evidence-export-start':{value:input.start},'.evidence-export-end':{value:input.end}}[s])};panel.render=()=>{};let request;global.document={createElement:()=>({click:()=>{}})};global.URL={createObjectURL:()=>'',revokeObjectURL:()=>{}};panel._hass={callWS:async msg=>(request=msg,{json:'{}',filename:'trace.json'})};await panel.downloadEcodanEvidence(true);process.stdout.write(JSON.stringify({request,status:panel.evidenceExportStatus}));})();
+""", {"start": start, "end": end}))
+    assert result["request"]["type"] == "home_energy_intelligence/ecodan_increment_trace_export"
+    assert result["request"]["dates"] == expected
+    assert result["status"]["state"] == "success"
+
+
+@pytest.mark.parametrize("start,end", [("", "2026-11-13"), ("2026-11-13", ""),
+    ("2026-02-30", "2026-03-01"), ("2026-11-14", "2026-11-13"),
+    ("2026-11-01", "2026-11-08")])
+def test_increment_trace_rejects_bad_ranges_before_websocket(start, end):
+    result = json.loads(run_panel(r"""
+(async()=>{panel.shadowRoot={querySelector:s=>({'.evidence-export-equipment':{value:'hp'},'.evidence-export-entity':{value:'sensor.operation'},'.evidence-export-start':{value:input.start},'.evidence-export-end':{value:input.end}}[s])};panel.render=()=>{};let calls=0;panel._hass={callWS:async()=>{calls++;}};await panel.downloadEcodanEvidence(true);process.stdout.write(JSON.stringify({calls,status:panel.evidenceExportStatus}));})();
+""", {"start": start, "end": end}))
+    assert result["calls"] == 0
+    assert result["status"]["state"] == "error"
+    assert result["status"]["message"]
 
 
 def test_recovered_monthly_table_separates_sources_categories_and_scope():

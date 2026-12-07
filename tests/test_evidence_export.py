@@ -83,8 +83,13 @@ async def test_increment_trace_export_is_bounded_and_read_only(monkeypatch):
     assert result['mapping_quality'] == 'unverified historical mapping'
     assert coordinator.async_preview_historical_energy.await_count == 4
     assert all(call.kwargs == {'evidence_only': True, 'diagnostic_device': 'hp'} for call in coordinator.async_preview_historical_energy.await_args_list)
-    with pytest.raises(ValueError, match='one to four'):
+    with pytest.raises(ValueError, match='one to seven'):
         await module.build_increment_trace_export(None, coordinator, dates + dates[:1], 'hp', 'sensor.operation')
+    seven = [date(2026, 10, day) for day in range(22, 29)]
+    result = json.loads(await module.build_increment_trace_export(None, coordinator, seven, 'hp', 'sensor.operation'))
+    assert [item['local_date'] for item in result['days']] == [item.isoformat() for item in seven]
+    with pytest.raises(ValueError, match='one to seven'):
+        await module.build_increment_trace_export(None, coordinator, seven + [date(2026, 10, 29)], 'hp', 'sensor.operation')
 
 
 @pytest.mark.asyncio

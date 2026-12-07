@@ -142,9 +142,9 @@ async def build_evidence_export(hass, coordinator, start, end, equipment_id, sta
 
 
 async def build_increment_trace_export(hass, coordinator, dates, equipment_id, state_entity):
-    """Run the existing strict preview for up to four dates without persisting it."""
-    if not dates or len(dates) > 4 or len(set(dates)) != len(dates):
-        raise ValueError("Select one to four distinct local dates")
+    """Run the existing strict preview for up to seven dates without persisting it."""
+    if not dates or len(dates) > 7 or len(set(dates)) != len(dates):
+        raise ValueError("Select one to seven distinct local dates")
     devices = [item for item in equipment_from_config(coordinator.config)
                if item.enabled and item.kind == "heat_pump" and item.equipment_id == equipment_id]
     if len(devices) != 1 or not devices[0].energy_entity or devices[0].state_entity != state_entity:
