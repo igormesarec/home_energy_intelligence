@@ -737,3 +737,21 @@ panel.monthlyLedger={snapshots:[{id:2,source_reference:'vendor_monthly_manual',r
     assert "Possible duplicate cumulative reading" in result["form"]
     assert result["yearly"]["tt"] == 3551 and result["yearly"]["te"] == 902
     assert result["season"]["tt"] == 3551 and result["season"]["te"] == 902
+
+
+@pytest.mark.parametrize("month,cutoff", [("2026-11", "2026-12-01"), ("2026-12", "2027-01-01")])
+def test_ftc_save_constructs_next_month_cutoff(month, cutoff):
+    result = json.loads(run_panel(r"""
+(async()=>{global.FormData=class{entries(){return Object.entries({report_month:input.month,ecodan_equipment_id:'hp',meter_identity:'FTC',source_label:'FTC',heating_thermal_kwh:'1'})}};panel.render=()=>{};panel.loadMonthly=async()=>{};panel.active='monthly';let sent;panel._hass={callWS:async msg=>(sent=msg,{possible_cumulative_duplicates:[]})};await panel.saveFtcMonthly({preventDefault:()=>{},currentTarget:{}});process.stdout.write(JSON.stringify({sent,error:panel.ftcError}));})();
+""", {"month": month}))
+    assert result["sent"]["cutoff_local_date"] == cutoff
+    assert result["sent"]["entry_kind"] == "vendor_monthly_manual"
+    assert result["error"] is None
+
+
+def test_ftc_save_rejects_invalid_month_before_websocket():
+    result = json.loads(run_panel(r"""
+(async()=>{global.FormData=class{entries(){return Object.entries({report_month:'2026-13'})}};panel.render=()=>{};let calls=0;panel._hass={callWS:async()=>{calls++}};await panel.saveFtcMonthly({preventDefault:()=>{},currentTarget:{}});process.stdout.write(JSON.stringify({calls,error:panel.ftcError}));})();
+""", {}))
+    assert result["calls"] == 0
+    assert "valid calendar month" in result["error"]

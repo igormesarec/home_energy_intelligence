@@ -1091,7 +1091,8 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
     this.ftcEdit={...values,id:values.snapshot_id?Number(values.snapshot_id):null}; this.ftcError=null; this.ftcNotice=null;
     try {
       const match=/^(\d{4})-(\d{2})$/.exec(values.report_month||""); if(!match)throw new Error("Select a valid calendar month");
-      const next=new Date(Date.UTC(Number(match[1]),Number(match[2]),1)).toISOString().slice(0,10);
+      let year=Number(match[1]),month=Number(match[2]);if(year<1||month<1||month>12||(year===9999&&month===12))throw new Error("Select a valid calendar month");
+      if(++month>12){month=1;year++;}const next=`${String(year).padStart(4,"0")}-${String(month).padStart(2,"0")}-01`;
       const payload={type:"home_energy_intelligence/save_monthly_ecodan_snapshot",entry_kind:"vendor_monthly_manual",unit:"kWh",cutoff_local_date:next};
       for(const [key,value] of Object.entries(values))if(value!=="")payload[key]=key==="snapshot_id"?Number(value):value;
       const result=await this._hass.callWS(payload); this.ftcEdit=null;
