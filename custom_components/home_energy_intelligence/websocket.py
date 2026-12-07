@@ -36,6 +36,7 @@ from .monthly import (
     build_rolling_month_report,
     monthly_metric_catalog,
     normalize_monthly_snapshot,
+    normalize_ftc_monthly_totals,
     rolling_months,
 )
 from .periods import period_bounds, previous_day_same_local_cutoff
@@ -667,7 +668,7 @@ async def ws_monthly_report_csv(hass, connection, msg):
     output = io.StringIO()
     fields = [
         "month", *metrics, "quality", "primary_cop_quality", "snapshot_status",
-        "snapshot_cutoff_utc", "energy_period_end_utc", "cutoff_match",
+        "snapshot_cutoff_utc", "energy_period_end_utc", "cutoff_match", "vendor_snapshot_provenance",
     ]
     recovered_metrics = [metric for metric in metrics if metric.startswith("recovered_")]
     fields.extend(f"{metric}_evidence" for metric in recovered_metrics)
@@ -678,6 +679,7 @@ async def ws_monthly_report_csv(hass, connection, msg):
     writer.writerow({field: f"{field} ({units[field]})" if field in units else field for field in fields})
     for row in report["rows"]:
         csv_row = {field: row.get(field) for field in fields}
+        csv_row["vendor_snapshot_provenance"] = json.dumps(row.get("vendor_snapshot_provenance", []), ensure_ascii=False)
         for metric in recovered_metrics:
             csv_row[f"{metric}_evidence"] = json.dumps(row.get("recovered_metric_evidence", {}).get(metric, []), ensure_ascii=False)
         if recovered_metrics:
@@ -706,12 +708,28 @@ async def ws_monthly_ecodan_snapshots(hass, connection, msg):
             start_month=msg.get("start_month"), end_month=msg.get("end_month")
         )
     )
+    if any(row.get("source_reference") == "vendor_monthly_manual" for row in rows):
+        readings = await hass.async_add_executor_job(lambda: coordinator.database.thermal_readings(limit=5000))
+        for row in rows:
+            if row.get("source_reference") != "vendor_monthly_manual":
+                continue
+            month_start = date.fromisoformat(row["report_month"] + "-01")
+            row["period_start_utc"] = local_day_bounds(month_start, row["timezone"])[0].isoformat()
+            row["period_end_utc"] = row["cutoff_utc"]
+            row["evidence_provenance"] = "vendor_monthly_manual"
+            row["possible_cumulative_duplicates"] = [item["id"] for item in readings
+                if item.get("ecodan_equipment_id") == row.get("ecodan_equipment_id")
+                and str(item.get("local_date", "")).startswith(row["report_month"])
+                and row.get("heating_thermal_kwh") is not None and row.get("dhw_thermal_kwh") is not None
+                and item.get("heating_thermal_kwh") == row["heating_thermal_kwh"]
+                and item.get("dhw_thermal_kwh") == row["dhw_thermal_kwh"]]
     connection.send_result(msg["id"], {"snapshots": rows, "total": len(rows)})
 
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/save_monthly_ecodan_snapshot",
     vol.Optional("snapshot_id"): int,
+    vol.Optional("entry_kind"): vol.In(["vendor_monthly_manual"]),
     vol.Required("ecodan_equipment_id"): str,
     vol.Optional("meter_identity", default="monthly_report"): str,
     vol.Required("report_month"): str,
@@ -746,7 +764,9 @@ async def ws_save_monthly_ecodan_snapshot(hass, connection, msg):
         connection.send_error(msg["id"], "invalid_equipment", "Select a configured heat pump")
         return
     try:
-        payload = normalize_monthly_snapshot(msg, coordinator.timezone)
+        payload = (normalize_ftc_monthly_totals(msg, coordinator.timezone, selected.commissioning_date)
+                   if msg.get("entry_kind") == "vendor_monthly_manual"
+                   else normalize_monthly_snapshot(msg, coordinator.timezone))
         result = await hass.async_add_executor_job(
             coordinator.database.save_monthly_ecodan_snapshot,
             payload, msg.get("snapshot_id"),
@@ -754,6 +774,15 @@ async def ws_save_monthly_ecodan_snapshot(hass, connection, msg):
     except (ValueError, KeyError) as error:
         connection.send_error(msg["id"], "invalid_snapshot", str(error))
         return
+    if msg.get("entry_kind") == "vendor_monthly_manual":
+        readings = await hass.async_add_executor_job(
+            lambda: coordinator.database.thermal_readings(ecodan_equipment_id=selected.equipment_id, limit=5000))
+        matches = [row for row in readings if str(row.get("local_date", "")).startswith(payload["report_month"])
+                   and payload.get("heating_thermal_kwh") is not None and payload.get("dhw_thermal_kwh") is not None
+                   and row.get("heating_thermal_kwh") == payload["heating_thermal_kwh"]
+                   and row.get("dhw_thermal_kwh") == payload["dhw_thermal_kwh"]]
+        result["possible_cumulative_duplicates"] = [{"id": row["id"], "local_date": row["local_date"],
+                                                     "local_time": row["local_time"]} for row in matches]
     connection.send_result(msg["id"], result)
 
 

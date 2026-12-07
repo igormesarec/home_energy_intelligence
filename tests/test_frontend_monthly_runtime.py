@@ -747,3 +747,31 @@ process.stdout.write(panel.overviewSeries('heating'));
     assert '2026-10-04 · Heat pump heating 5.00 kWh · estimated or assumed heating' in output
     assert '2026-10-04 · AC heating 2.00 kWh · estimated or assumed heating' in output
     assert '<title>2026-10-05 · Heat pump heating' not in output
+
+
+def test_ftc_form_and_component_cop_in_season_and_year():
+    result = json.loads(run_panel(r"""
+panel.monthlyLedger={snapshots:[{id:2,source_reference:'vendor_monthly_manual',report_month:'2026-11',ecodan_equipment_id:'hp',source_label:'FTC',meter_identity:'controller',heating_thermal_kwh:3174,dhw_thermal_kwh:377,vendor_heating_electricity_kwh:773,vendor_dhw_electricity_kwh:129,vendor_combined_electricity_kwh:903,vendor_combined_thermal_kwh:3551,possible_cumulative_duplicates:[4]}]};panel.equipment=[{equipment_id:'hp',kind:'heat_pump',display_name:'Heat pump'}];panel.overviewData={cutoff_local:'2026-12-07T12:00:00+01:00'};panel.monthlyReport={rows:[]};panel.copReportSource='vendor';const row={month:'2026-11',snapshot_status:'final',heating_thermal_kwh:3174,dhw_thermal_kwh:377,vendor_heating_electricity_kwh:773,vendor_dhw_electricity_kwh:129,vendor_combined_thermal_kwh:3551,vendor_combined_electricity_kwh:903};panel.copSimpleData={today:'2026-12-07',monthly:{rows:[row]},timeline:null};panel.copReportMode='yearly';const yearly=panel.copSimpleModel().months.find(x=>x.current.month==='2026-11').current;panel.copReportMode='seasonal';const season=panel.copSimpleModel().months.find(x=>x.current.month==='2026-11').current;process.stdout.write(JSON.stringify({form:panel.ftcMonthlyView(),yearly,season}));
+""", {}))
+    assert "Monthly Ecodan FTC totals" in result["form"]
+    assert "Possible duplicate cumulative reading" in result["form"]
+    assert result["yearly"]["tt"] == 3551 and result["yearly"]["te"] == 902
+    assert result["season"]["tt"] == 3551 and result["season"]["te"] == 902
+
+
+@pytest.mark.parametrize("month,cutoff", [("2026-11", "2026-12-01"), ("2026-12", "2027-01-01")])
+def test_ftc_save_constructs_next_month_cutoff(month, cutoff):
+    result = json.loads(run_panel(r"""
+(async()=>{global.FormData=class{entries(){return Object.entries({report_month:input.month,ecodan_equipment_id:'hp',meter_identity:'FTC',source_label:'FTC',heating_thermal_kwh:'1'})}};panel.render=()=>{};panel.loadMonthly=async()=>{};panel.active='monthly';let sent;panel._hass={callWS:async msg=>(sent=msg,{possible_cumulative_duplicates:[]})};await panel.saveFtcMonthly({preventDefault:()=>{},currentTarget:{}});process.stdout.write(JSON.stringify({sent,error:panel.ftcError}));})();
+""", {"month": month}))
+    assert result["sent"]["cutoff_local_date"] == cutoff
+    assert result["sent"]["entry_kind"] == "vendor_monthly_manual"
+    assert result["error"] is None
+
+
+def test_ftc_save_rejects_invalid_month_before_websocket():
+    result = json.loads(run_panel(r"""
+(async()=>{global.FormData=class{entries(){return Object.entries({report_month:'2026-13'})}};panel.render=()=>{};let calls=0;panel._hass={callWS:async()=>{calls++}};await panel.saveFtcMonthly({preventDefault:()=>{},currentTarget:{}});process.stdout.write(JSON.stringify({calls,error:panel.ftcError}));})();
+""", {}))
+    assert result["calls"] == 0
+    assert "valid calendar month" in result["error"]
