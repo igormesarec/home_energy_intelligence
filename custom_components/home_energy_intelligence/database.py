@@ -2191,6 +2191,20 @@ class EnergyDatabase:
             ).fetchone()
             if conflict is not None and int(conflict["id"]) != int(snapshot_id or -1):
                 raise ValueError("a monthly snapshot already exists for this cutoff")
+            if payload.get("source_reference") == "vendor_monthly_manual":
+                duplicate = connection.execute(
+                    """SELECT id FROM monthly_ecodan_snapshots
+                    WHERE ecodan_equipment_id=? AND report_month=? AND source_label=?
+                    AND source_reference='vendor_monthly_manual' AND id != ?""",
+                    (payload.get("ecodan_equipment_id"), payload.get("report_month"),
+                     payload.get("source_label"), int(snapshot_id or -1)),
+                ).fetchone()
+                if duplicate is not None:
+                    raise ValueError("FTC monthly totals already exist for this equipment, month and source; use Edit")
+                if snapshot_id is not None:
+                    existing = connection.execute("SELECT source_reference FROM monthly_ecodan_snapshots WHERE id=?", (snapshot_id,)).fetchone()
+                    if existing is None or existing["source_reference"] != "vendor_monthly_manual":
+                        raise ValueError("FTC edit requires an existing FTC monthly record")
             if snapshot_id is None:
                 cursor = connection.execute(
                     f"""INSERT INTO monthly_ecodan_snapshots
@@ -2207,6 +2221,8 @@ class EnergyDatabase:
                 ).fetchone()
                 if prior is None:
                     raise ValueError("monthly snapshot does not exist")
+                if prior["source_reference"] == "vendor_monthly_manual" and payload.get("source_reference") != "vendor_monthly_manual":
+                    raise ValueError("FTC monthly records must be edited with the FTC form")
                 revision = int(prior["revision"]) + 1
                 assignments = ",".join(f"{field}=?" for field in fields)
                 connection.execute(

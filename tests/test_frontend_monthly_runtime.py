@@ -727,3 +727,13 @@ process.stdout.write(panel.overviewSeries('heating'));
     assert '2026-10-04 · Heat pump heating 5.00 kWh · estimated or assumed heating' in output
     assert '2026-10-04 · AC heating 2.00 kWh · estimated or assumed heating' in output
     assert '<title>2026-10-05 · Heat pump heating' not in output
+
+
+def test_ftc_form_and_component_cop_in_season_and_year():
+    result = json.loads(run_panel(r"""
+panel.monthlyLedger={snapshots:[{id:2,source_reference:'vendor_monthly_manual',report_month:'2026-11',ecodan_equipment_id:'hp',source_label:'FTC',meter_identity:'controller',heating_thermal_kwh:3174,dhw_thermal_kwh:377,vendor_heating_electricity_kwh:773,vendor_dhw_electricity_kwh:129,vendor_combined_electricity_kwh:903,vendor_combined_thermal_kwh:3551,possible_cumulative_duplicates:[4]}]};panel.equipment=[{equipment_id:'hp',kind:'heat_pump',display_name:'Heat pump'}];panel.overviewData={cutoff_local:'2026-12-07T12:00:00+01:00'};panel.monthlyReport={rows:[]};panel.copReportSource='vendor';const row={month:'2026-11',snapshot_status:'final',heating_thermal_kwh:3174,dhw_thermal_kwh:377,vendor_heating_electricity_kwh:773,vendor_dhw_electricity_kwh:129,vendor_combined_thermal_kwh:3551,vendor_combined_electricity_kwh:903};panel.copSimpleData={today:'2026-12-07',monthly:{rows:[row]},timeline:null};panel.copReportMode='yearly';const yearly=panel.copSimpleModel().months.find(x=>x.current.month==='2026-11').current;panel.copReportMode='seasonal';const season=panel.copSimpleModel().months.find(x=>x.current.month==='2026-11').current;process.stdout.write(JSON.stringify({form:panel.ftcMonthlyView(),yearly,season}));
+""", {}))
+    assert "Monthly Ecodan FTC totals" in result["form"]
+    assert "Possible duplicate cumulative reading" in result["form"]
+    assert result["yearly"]["tt"] == 3551 and result["yearly"]["te"] == 902
+    assert result["season"]["tt"] == 3551 and result["season"]["te"] == 902

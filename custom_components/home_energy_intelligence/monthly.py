@@ -133,6 +133,30 @@ def normalize_monthly_snapshot(data: dict[str, Any], timezone: str) -> dict[str,
     return normalized
 
 
+
+FTC_PROVENANCE = "vendor_monthly_manual"
+
+
+def normalize_ftc_monthly_totals(data: dict[str, Any], timezone: str, commissioning_date: str | None = None) -> dict[str, Any]:
+    """Normalize an FTC calendar-month interval into the existing snapshot ledger."""
+    if data.get("unit") != "kWh":
+        raise ValueError("FTC monthly totals require explicit kWh units")
+    if not str(data.get("meter_identity") or "").strip():
+        raise ValueError("FTC controller identity is required")
+    try:
+        start = date.fromisoformat(str(data.get("report_month") or "") + "-01")
+    except ValueError as error:
+        raise ValueError("report_month must use YYYY-MM") from error
+    if commissioning_date and start < date.fromisoformat(commissioning_date):
+        raise ValueError("month begins before the equipment commissioning date")
+    next_month = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
+    if datetime.combine(next_month, time.min, ZoneInfo(timezone)) > datetime.now(ZoneInfo(timezone)):
+        raise ValueError("FTC monthly totals require a completed calendar month")
+    payload = dict(data, status="final", cutoff_local_date=next_month.isoformat(),
+                   cutoff_local_time="00:00", cutoff_certainty="exact", source_reference=FTC_PROVENANCE)
+    return normalize_monthly_snapshot(payload, timezone)
+
+
 def rolling_months(end_month: str, count: int = 13) -> list[str]:
     """Return chronological calendar month labels ending at ``end_month``."""
     if count < 1 or count > 120:
@@ -229,10 +253,10 @@ def latest_monthly_snapshots(
             continue
         equipment_id = str(item.get("ecodan_equipment_id"))
         current = latest.get(equipment_id)
-        key = (str(item.get("cutoff_utc") or ""), int(item.get("id", 0)))
+        key = (str(item.get("cutoff_utc") or ""), item.get("source_reference") == FTC_PROVENANCE, int(item.get("id", 0)))
         current_key = (
-            (str(current.get("cutoff_utc") or ""), int(current.get("id", 0)))
-            if current else ("", -1)
+            (str(current.get("cutoff_utc") or ""), current.get("source_reference") == FTC_PROVENANCE, int(current.get("id", 0)))
+            if current else ("", False, -1)
         )
         if current is None or key > current_key:
             latest[equipment_id] = item
@@ -397,12 +421,12 @@ def build_rolling_month_report(
         ) if cutoff_matches else None
         vendor_heating_cop = _ratio(thermal_heating, vendor_heating_electricity)
         vendor_dhw_cop = _ratio(thermal_dhw, vendor_dhw_electricity)
-        vendor_combined_cop = _ratio(
-            vendor_combined_thermal if vendor_combined_thermal is not None
-            else _sum_complete((thermal_heating, thermal_dhw)),
-            vendor_combined_electricity if vendor_combined_electricity is not None
-            else _sum_complete((vendor_heating_electricity, vendor_dhw_electricity)),
-        )
+        component_thermal = _sum_complete((thermal_heating, thermal_dhw))
+        component_electricity = _sum_complete((vendor_heating_electricity, vendor_dhw_electricity))
+        vendor_component_cop = _ratio(component_thermal, component_electricity)
+        vendor_controller_total_cop = _ratio(vendor_combined_thermal, vendor_combined_electricity)
+        vendor_combined_cop = (vendor_component_cop if component_thermal is not None and component_electricity is not None
+                               else vendor_controller_total_cop)
         vendor_total = (
             vendor_combined_electricity if vendor_combined_electricity is not None
             else _sum_complete((vendor_heating_electricity, vendor_dhw_electricity))
@@ -573,12 +597,17 @@ def build_rolling_month_report(
             "vendor_combined_thermal_kwh": vendor_combined_thermal,
             "vendor_category_electricity_sum_kwh": vendor_category_sum,
             "vendor_rounding_mismatch_kwh": vendor_rounding_mismatch,
+            "vendor_thermal_rounding_mismatch_kwh": (vendor_combined_thermal - generated_total
+                if vendor_combined_thermal is not None and generated_total is not None else None),
             "primary_heating_cop": primary_heating_cop,
             "primary_dhw_cop": primary_dhw_cop,
             "primary_combined_cop": primary_combined_cop,
             "vendor_heating_cop": vendor_heating_cop,
             "vendor_dhw_cop": vendor_dhw_cop,
             "vendor_combined_cop": vendor_combined_cop,
+            "vendor_component_combined_cop": vendor_component_cop,
+            "vendor_controller_total_cop": vendor_controller_total_cop,
+            "vendor_snapshot_provenance": [item.get("source_reference") or "monthly_operator_snapshot" for item in selected_values],
             "provisional_shelly_heating_electricity_kwh": estimated_heating,
             "provisional_shelly_dhw_electricity_kwh": estimated_dhw,
             "provisional_shelly_heating_cop": _ratio(thermal_heating, estimated_heating) if all(item.get("heating_thermal_kwh") is not None for item in selected_values) else None,
@@ -671,7 +700,8 @@ def monthly_metric_catalog(
         "vendor_dhw_electricity_kwh": "Vendor DHW electricity",
         "vendor_combined_electricity_kwh": "Vendor combined electricity",
         "vendor_category_electricity_sum_kwh": "Vendor heating + DHW electricity",
-        "vendor_rounding_mismatch_kwh": "Vendor displayed total rounding mismatch",
+        "vendor_rounding_mismatch_kwh": "Vendor displayed electricity total rounding mismatch",
+        "vendor_thermal_rounding_mismatch_kwh": "Vendor displayed thermal total rounding mismatch",
         "vendor_combined_thermal_kwh": "Vendor combined thermal energy",
         "shelly_minus_vendor_kwh": "Shelly minus Ecodan electricity",
         "provisional_shelly_heating_electricity_kwh": "Provisional Shelly heating electricity",
@@ -747,6 +777,8 @@ def monthly_metric_catalog(
             "vendor_heating_cop": "Vendor heating COP",
             "vendor_dhw_cop": "Vendor DHW COP",
             "vendor_combined_cop": "Vendor combined COP",
+            "vendor_component_combined_cop": "Vendor component-sum COP",
+            "vendor_controller_total_cop": "Vendor controller-total COP",
             "provisional_shelly_heating_cop": "PROVISIONAL Shelly Heating COP",
             "provisional_shelly_dhw_cop": "PROVISIONAL Shelly DHW COP",
             "provisional_shelly_combined_cop": "PROVISIONAL Shelly Combined COP",

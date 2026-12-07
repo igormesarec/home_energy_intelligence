@@ -6,6 +6,12 @@ is pending. Do not treat partial coverage as a complete daily measurement.
 
 Draft V0.2.3 adds optional verified commissioning dates and administrator-confirmed historical electricity mappings per equipment in Options. Leave dates blank when unknown. Historical mappings use a JSON list such as `[{"entity_id":"sensor.example_energy","start_date":"2026-01-01","end_date":"2026-12-31"}]`; start and end dates are inclusive; omit end_date for an indefinitely active mapping. Overlapping entries, including open-ended mappings, are rejected. Only enter independently confirmed facts. The provisional recovered-heating chart requires a matching mapping, commissioning date and qualified outdoor history; unsupported or overlapping source-days remain excluded and never enter verified totals or COP. This draft is not a release.
 
+## Monthly Ecodan FTC totals
+
+Administrators can use **COP & Efficiency → Monthly Analytics → Monthly Ecodan FTC totals** for completed calendar-month controller values. These are stored in the existing audited monthly snapshot ledger with `vendor_monthly_manual` provenance; they do not create cumulative readings. Enter the controller identity, source and available kWh values, and use Edit or Delete for corrections. A matching cumulative heating/DHW reading is flagged for manual review; it is never changed automatically.
+
+Component-sum vendor COP and the separately displayed controller-total COP use their own matching electricity and thermal totals. Controller rounding differences are retained. The rolling report chooses one snapshot per equipment/month; for equal end cutoffs, an FTC entry takes precedence. Monthly CSV exports include vendor provenance. Full-month boundaries use the Home Assistant timezone.
+
 ## V0.2.1 monthly analytics and midnight availability (draft)
 
 V0.2.1 keeps the 05:00 authoritative daily close but no longer makes Yesterday wait for
