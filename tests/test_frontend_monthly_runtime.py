@@ -215,6 +215,8 @@ panel.shadowRoot={querySelector:s=>({' .unused':null,'.evidence-export-equipment
     ("2026-10-24", "2026-10-26", ["2026-10-24", "2026-10-25", "2026-10-26"]),
     ("2026-10-22", "2026-10-28", [f"2026-10-{day:02}" for day in range(22, 29)]),
     ("2026-10-29", "2026-10-29", ["2026-10-29"]),
+    ("2028-02-28", "2028-03-01", ["2028-02-28", "2028-02-29", "2028-03-01"]),
+    ("2026-12-31", "2027-01-01", ["2026-12-31", "2027-01-01"]),
 ])
 def test_increment_trace_download_uses_selected_dates(start, end, expected):
     result = json.loads(run_panel(r"""
