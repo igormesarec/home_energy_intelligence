@@ -1,6 +1,6 @@
 # Persisted daily allocation diagnostic
 
-In Settings → Historical Ecodan evidence export, select the local day in **Start**, then choose **Download persisted daily allocation JSON**. The endpoint requires an administrator and reads one existing electrical daily row through SQLite read-only mode. It does not reconstruct, backfill, or save measurements. If no electrical daily row exists, it returns `not_found`.
+In Settings → Historical Ecodan evidence export, select the local day in **Start**, then choose **Download persisted daily allocation JSON**. The endpoint requires an administrator and reads one existing electrical daily row through SQLite read-only mode. It does not reconstruct, backfill, or save measurements. The export uses only the Start date; the End date applies to other evidence exports. If no electrical daily row exists, it returns `not_found`.
 
 Example shape for 2026-11-13 (the subtotals below come from the supplied History CSV; gate values and equipment details are deliberately placeholders until exported from the actual database):
 
