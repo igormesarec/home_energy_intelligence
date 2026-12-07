@@ -1980,6 +1980,17 @@ class EnergyDatabase:
         with self.connect() as connection:
             return self._daily_with_temperature(connection, local_date)
 
+    def persisted_daily_readonly(self, local_date: str) -> dict[str, Any] | None:
+        """Read an existing electrical daily row without opening a writable database."""
+        with self.connect_readonly() as connection:
+            row = connection.execute(
+                "SELECT payload_json,revision,updated_at FROM daily_records WHERE local_date=?",
+                (local_date,),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._daily_with_temperature(connection, local_date, energy_row=row)
+
     def daily_bounds(self) -> tuple[str | None, str | None]:
         with self.connect() as connection:
             row = connection.execute(

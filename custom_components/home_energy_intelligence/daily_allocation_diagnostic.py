@@ -1,0 +1,104 @@
+"""Read-only explanation of persisted History allocation and canonical gates."""
+from __future__ import annotations
+
+from .analytics import _classification_coverage, _number, attach_canonical, daily_coverage, derive_record_quality
+
+
+PROVENANCE_KEYS = ("energy_entity", "energy_entity_id", "state_entity", "state_entity_id",
+                   "power_entity", "equipment_id", "source_units", "normalized_units",
+                   "historical_mode_source", "fallback_entity", "mapping_attested",
+                   "historical_mapping_quality", "meter_evidence_status")
+
+
+def _provenance(value):
+    if not isinstance(value, dict):
+        return None
+    return {key: value[key] for key in PROVENANCE_KEYS if key in value}
+
+
+def daily_allocation_diagnostic(record, equipment, timezone, temperature_ids=(), response_minimum=95.0):
+    """Explain the same per-record canonical result as the History endpoint."""
+    day = str(record["local_date"])
+    enabled = [item for item in equipment if item.get("enabled", True)]
+    ids = [str(item["equipment_id"]) for item in enabled]
+    args = {"equipment_ids": ids, "temperature_source_ids": temperature_ids, "timezone": timezone,
+            "response_temperature_coverage_minimum": response_minimum}
+    quality = daily_coverage([record], day, day, **args)
+    derived = derive_record_quality(record, **args)
+    energy = attach_canonical(derived, equipment)["energy"] or {}
+    canonical_parts = {str(item.get("equipment_id")): item for item in energy.get("equipment", [])}
+    coverage = record.get("period_coverage") or record.get("interval_coverage") or {}
+    interval_complete = bool(coverage.get("complete", True))
+    date_coverage = coverage.get("date_coverage") or {}
+    temporal = bool(date_coverage.get("complete_through_available_cutoff", date_coverage.get("complete", interval_complete)))
+    rows = []
+    for item in equipment:
+        equipment_id = str(item["equipment_id"])
+        allocation = (record.get("allocations") or {}).get(equipment_id)
+        exists = isinstance(allocation, dict)
+        allocation = allocation if exists else {}
+        category = allocation.get("categories") if isinstance(allocation.get("categories"), dict) else {}
+        percentage = _classification_coverage(allocation)
+        meter = _number(allocation.get("meter_kwh"))
+        stored_quality = allocation.get("quality")
+        enabled_device = item.get("enabled", True)
+        gates = {"enabled": enabled_device, "temporal_complete_through_cutoff": temporal,
+                 "allocation_present": exists, "meter_numeric": meter is not None,
+                 "coverage_known": percentage is not None,
+                 "coverage_at_least_99_999_percent": percentage is not None and percentage >= 99.999,
+                 "canonical_quality_eligible": stored_quality not in {"missing", "poor", "missing_counter", "unreconciled"}}
+        canonical = canonical_parts.get(equipment_id) or {}
+        details = {key: allocation.get(key) for key in (
+            "meter_kwh", "residual_kwh", "uncertain_residual_kwh", "reported_assumed_heating_kwh",
+            "heating_assumed_unknown_mode_kwh", "heating_assumed_residual_kwh",
+            "raw_unassigned_before_fallback_kwh", "remaining_unassigned_after_fallback_kwh",
+            "positive_reconciliation_residual_kwh", "signed_overallocation_or_reconciliation_error_kwh",
+            "covered_seconds", "period_seconds", "expected_seconds", "quality",
+            "classification_source", "authoritative_counter_source", "checkpoint_intervals",
+            "assumed_heating_reporting", "reset_count", "rejected_count")}
+        details["raw_categories_kwh"] = category
+        raw_values = [_number(value) for value in category.values()]
+        details["meter_minus_raw_categories_kwh"] = (meter - sum(raw_values)
+            if meter is not None and raw_values and all(value is not None for value in raw_values) else None)
+        details["classification_coverage_percent"] = percentage
+        details["source_provenance"] = _provenance(allocation.get("source_provenance"))
+        details["checkpoint_source_provenance"] = [_provenance(value) for value in (allocation.get("checkpoint_source_provenance") or []) if isinstance(value, dict)]
+        details["canonical_known"] = {key: canonical.get(key) for key in ("known_confirmed_heating_kwh", "known_assumed_heating_kwh",
+            "known_selected_heating_kwh", "known_estimated_heating_kwh", "known_dhw_kwh", "known_idle_kwh", "unknown_kwh", "residual_kwh")}
+        details["completeness_gates"] = gates
+        details["canonical_equipment_eligible"] = bool(all(gates.values()))
+        details["failed_gates"] = [name for name, passed in gates.items() if not passed]
+        rows.append({**item, **details})
+    def failure_reasons(kinds):
+        failures = [{"equipment_id": item["equipment_id"], "failed_gates": item["failed_gates"]}
+                    for item in rows if item.get("enabled", True) and item.get("kind") in kinds and item["failed_gates"]]
+        if "heat_pump" in kinds and not any(item.get("enabled", True) and item.get("kind") == "heat_pump" for item in rows):
+            failures.append({"equipment_id": None, "failed_gates": ["no_enabled_heat_pump"]})
+        return failures
+    # Sum only canonical known components; never add raw residual or unknown again.
+    def component_sum(keys, kind=None):
+        parts = [item for item in rows if item.get("enabled", True) and (kind is None or item.get("kind") == kind)]
+        present = [item for item in parts if item.get("canonical_known") and
+                   any(_number(item["canonical_known"].get(key)) is not None for key in keys)]
+        return sum(sum(_number(item["canonical_known"].get(key)) or 0.0 for key in keys) for item in present) if present else None
+    calculated_heating = component_sum(("known_confirmed_heating_kwh", "known_assumed_heating_kwh",
+                                        "known_selected_heating_kwh", "known_estimated_heating_kwh"))
+    calculated_dhw = component_sum(("known_dhw_kwh",), "heat_pump")
+    def comparison(key, calculated):
+        displayed = energy.get(key)
+        return {"history_subtotal_kwh": displayed, "equipment_components_kwh": calculated,
+                "difference_kwh": displayed-calculated if _number(displayed) is not None and calculated is not None else None}
+    relevant = ("household_kwh", "known_space_heating_kwh", "known_dhw_kwh", "space_heating_kwh",
+                "dhw_kwh", "heating_and_dhw_kwh", "known_hvac_meter_kwh", "unknown_kwh")
+    return {"local_date": day, "timezone": timezone, "record_revision": record.get("revision"),
+            "period_start_utc": record.get("period_start_utc"), "period_end_utc": record.get("period_end_utc"),
+            "stored_quality": record.get("quality"), "derived_quality": derived.get("quality"),
+            "quality_layers": quality, "canonical": {**{key: energy.get(key) for key in relevant},
+                "completeness": energy.get("completeness"), "complete": energy.get("complete"),
+                "incompleteness_reasons": energy.get("incompleteness_reasons")},
+            "history_subtotal_reconciliation": {"heating": comparison("known_space_heating_kwh", calculated_heating),
+                                                "dhw": comparison("known_dhw_kwh", calculated_dhw)},
+            "equipment": rows, "canonical_heating_unavailable_reasons": failure_reasons({"heat_pump", "air_conditioner"}) if energy.get("space_heating_kwh") is None else [],
+            "canonical_dhw_unavailable_reasons": failure_reasons({"heat_pump"}) if energy.get("dhw_kwh") is None else [],
+            "notes": ["Known subtotals are the canonical History values; assumed and residual evidence can overlap and must not be added twice.",
+                      "A stored partial quality can make daily quality partial while the separate canonical equipment quality gate remains eligible."]}

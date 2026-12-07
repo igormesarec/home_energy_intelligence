@@ -922,7 +922,19 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
   evidenceExportControls() {
     const pumps=(this.equipment||[]).filter(e=>e.kind==='heat_pump');
     const status=this.evidenceExportStatus||{};
-    return `<article class="card page-card notice"><h2>Historical Ecodan evidence export</h2><p>Read-only. Evidence export queries the selected state entity; the increment trace also reads configured equipment and site sources for the existing preview.</p><label>Heat pump <select class="evidence-export-equipment">${pumps.map(e=>`<option value="${esc(e.equipment_id)}">${esc(e.display_name)}</option>`).join('')}</select></label> <label>State entity <input class="evidence-export-entity" value="${esc(this.evidenceExportEntity||'sensor.toplotna_operation_status')}"></label> <label>Start <input type="date" class="evidence-export-start" value="${esc(this.evidenceExportStart??'2026-10-01')}"></label> <label>End <input type="date" class="evidence-export-end" value="${esc(this.evidenceExportEnd??'2026-10-31')}"></label> <button class="primary evidence-export" ${status.state==='loading'?'disabled':''}>Download Ecodan Evidence JSON</button> <button class="primary increment-trace-export" ${status.state==='loading'?'disabled':''}>Download Ecodan Increment Trace JSON</button><p class="muted">For an increment trace, select 1–7 consecutive local dates.</p>${status.state==='loading'?'<p role="status">Collecting evidence…</p>':status.state==='success'?'<p role="status">Evidence download prepared.</p>':status.state==='error'?`<p role="alert">${esc(status.code||'export_failed')}: ${esc(status.message)}</p>`:''}</article>`;
+    return `<article class="card page-card notice"><h2>Historical Ecodan evidence export</h2><p>Read-only. Evidence export queries the selected state entity; the increment trace also reads configured equipment and site sources for the existing preview.</p><label>Heat pump <select class="evidence-export-equipment">${pumps.map(e=>`<option value="${esc(e.equipment_id)}">${esc(e.display_name)}</option>`).join('')}</select></label> <label>State entity <input class="evidence-export-entity" value="${esc(this.evidenceExportEntity||'sensor.toplotna_operation_status')}"></label> <label>Start <input type="date" class="evidence-export-start" value="${esc(this.evidenceExportStart??'2026-10-01')}"></label> <label>End <input type="date" class="evidence-export-end" value="${esc(this.evidenceExportEnd??'2026-10-31')}"></label> <button class="primary evidence-export" ${status.state==='loading'?'disabled':''}>Download Ecodan Evidence JSON</button> <button class="primary increment-trace-export" ${status.state==='loading'?'disabled':''}>Download Ecodan Increment Trace JSON</button> <button class="primary persisted-daily-allocation" ${status.state==='loading'?'disabled':''}>Download persisted daily allocation JSON (Start date)</button><p class="muted">For an increment trace, select 1–7 consecutive local dates.</p>${status.state==='loading'?'<p role="status">Collecting evidence…</p>':status.state==='success'?'<p role="status">Evidence download prepared.</p>':status.state==='error'?`<p role="alert">${esc(status.code||'export_failed')}: ${esc(status.message)}</p>`:''}</article>`;
+  }
+
+  async downloadPersistedDailyAllocation() {
+    const root=this.shadowRoot;
+    this.evidenceExportStart=root.querySelector('.evidence-export-start')?.value||'';
+    this.evidenceExportEnd=root.querySelector('.evidence-export-end')?.value||'';
+    this.evidenceExportEntity=root.querySelector('.evidence-export-entity')?.value||'';
+    this.evidenceExportStatus={state:'loading'};this.render();
+    try {if(!this.evidenceExportStart)throw new Error('Select a Start date');
+      const response=await this._hass.callWS({type:'home_energy_intelligence/persisted_daily_allocation_export',local_date:this.evidenceExportStart});
+      const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([response.json],{type:'application/json'}));link.download=response.filename;link.click();URL.revokeObjectURL(link.href);this.evidenceExportStatus={state:'success'};
+    } catch(error){this.evidenceExportStatus={state:'error',code:error?.code,message:error?.message||String(error)};}this.render();
   }
 
   async downloadEcodanEvidence(trace=false) {
@@ -982,6 +994,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
     this.shadowRoot.querySelector(".historical-energy-preview")?.addEventListener("click", () => this.previewHistoricalEnergy());
     this.shadowRoot.querySelector(".evidence-export")?.addEventListener("click", () => this.downloadEcodanEvidence());
     this.shadowRoot.querySelector(".increment-trace-export")?.addEventListener("click", () => this.downloadEcodanEvidence(true));
+    this.shadowRoot.querySelector(".persisted-daily-allocation")?.addEventListener("click", () => this.downloadPersistedDailyAllocation());
     this.shadowRoot.querySelector(".electricity-recovery-start")?.addEventListener("click", () => this.startElectricityRecovery());
     this.shadowRoot.querySelector(".electricity-recovery-cancel")?.addEventListener("click", () => this.cancelElectricityRecovery());
     this.shadowRoot.querySelector(".thermal-form")?.addEventListener("submit", (event) => this.saveThermalReading(event));
