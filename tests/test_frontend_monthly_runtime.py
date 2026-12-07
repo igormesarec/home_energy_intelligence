@@ -775,3 +775,12 @@ def test_ftc_save_rejects_invalid_month_before_websocket():
 """, {}))
     assert result["calls"] == 0
     assert "valid calendar month" in result["error"]
+
+
+def test_persisted_daily_diagnostic_download_uses_start_date():
+    result = json.loads(run_panel(r"""
+(async()=>{panel.shadowRoot={querySelector:s=>({'.evidence-export-start':{value:'2026-11-13'},'.evidence-export-end':{value:'2026-11-19'},'.evidence-export-entity':{value:'sensor.operation'}}[s])};panel.render=()=>{};panel.equipment=[];let request;global.document={createElement:()=>({click:()=>{}})};global.URL={createObjectURL:()=>'',revokeObjectURL:()=>{}};panel._hass={callWS:async msg=>(request=msg,{json:'{}',filename:'daily.json'})};await panel.downloadPersistedDailyAllocation();process.stdout.write(JSON.stringify({request,status:panel.evidenceExportStatus,controls:panel.evidenceExportControls()}));})();
+""", {}))
+    assert result["request"] == {"type": "home_energy_intelligence/persisted_daily_allocation_export", "local_date": "2026-11-13"}
+    assert result["status"]["state"] == "success"
+    assert "Download persisted daily allocation JSON (Start date)" in result["controls"]

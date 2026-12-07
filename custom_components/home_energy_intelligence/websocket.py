@@ -30,6 +30,7 @@ from .configuration import (
     temperatures_from_config,
 )
 from .const import DOMAIN
+from .daily_allocation_diagnostic import daily_allocation_diagnostic
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .monthly import (
@@ -68,6 +69,7 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_temperature_backfill_cancel)
     websocket_api.async_register_command(hass, ws_historical_energy_preview)
     websocket_api.async_register_command(hass, ws_ecodan_evidence_export)
+    websocket_api.async_register_command(hass, ws_persisted_daily_allocation_export)
     websocket_api.async_register_command(hass, ws_ecodan_increment_trace_export)
     websocket_api.async_register_command(hass, ws_electricity_recovery_start)
     websocket_api.async_register_command(hass, ws_electricity_recovery_status)
@@ -1259,6 +1261,39 @@ async def _start_temperature_backfill(hass, connection, msg, *, dry_run: bool):
         connection.send_error(msg["id"], "invalid_range", str(error))
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/persisted_daily_allocation_export",
+    vol.Required("local_date"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_persisted_daily_allocation_export(hass, connection, msg):
+    """Export exactly one persisted electrical day without writes or recovery."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    try:
+        selected = date.fromisoformat(msg["local_date"])
+        if selected.isoformat() != msg["local_date"]:
+            raise ValueError("Date must use YYYY-MM-DD")
+        record = await hass.async_add_executor_job(coordinator.database.persisted_daily_readonly, selected.isoformat())
+        if record is None:
+            connection.send_error(msg["id"], "not_found", "No persisted electrical daily record exists for this date")
+            return
+        mapped = {item.equipment_id: item.energy_entity for item in equipment_from_config(coordinator.config)}
+        equipment = [{**item, "energy_entity": mapped.get(item["equipment_id"])} for item in _equipment(coordinator)]
+        result = daily_allocation_diagnostic(record, equipment, coordinator.timezone,
+            _representative_temperature_source_ids(coordinator), _response_temperature_coverage_minimum(coordinator))
+        content = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(content.encode("utf-8")) > 2_000_000:
+            raise ValueError("Diagnostic output exceeds size limit")
+    except (ValueError, TypeError) as error:
+        connection.send_error(msg["id"], "invalid_export", str(error))
+        return
+    connection.send_result(msg["id"], {"filename": f"hei-daily-allocation-{selected}.json", "json": content})
 
 
 @websocket_api.websocket_command({
