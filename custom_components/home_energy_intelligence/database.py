@@ -1991,6 +1991,29 @@ class EnergyDatabase:
                 return None
             return self._daily_with_temperature(connection, local_date, energy_row=row)
 
+    def persisted_daily_with_checkpoints_readonly(self, local_date: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """Read one electrical day and its current checkpoints in one read-only snapshot."""
+        with self.connect_readonly() as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT payload_json,revision,updated_at FROM daily_records WHERE local_date=?",
+                (local_date,),
+            ).fetchone()
+            if row is None:
+                return None, []
+            daily = self._daily_with_temperature(connection, local_date, energy_row=row)
+            rows = connection.execute(
+                """SELECT device,interval_start_utc,interval_end_utc,payload_json,checksum,updated_at
+                FROM checkpoints WHERE local_date=? ORDER BY device,interval_start_utc LIMIT 501""",
+                (local_date,),
+            ).fetchall()
+            if len(rows) > 500 or sum(len(row["payload_json"].encode("utf-8")) for row in rows) > 2_000_000:
+                raise ValueError("Stored checkpoint evidence exceeds diagnostic size limit")
+            return daily, [{"device": item["device"], "interval_start_utc": item["interval_start_utc"],
+                            "interval_end_utc": item["interval_end_utc"], "checksum": item["checksum"],
+                            "updated_at": item["updated_at"], "payload": json.loads(item["payload_json"])}
+                           for item in rows]
+
     def daily_bounds(self) -> tuple[str | None, str | None]:
         with self.connect() as connection:
             row = connection.execute(
