@@ -35,3 +35,37 @@ The export reads one existing checkpoint through the read-only SQLite snapshot, 
 `replay.segments` lists allocation and skipped intervals with source timestamps, mode age, power and estimated electricity. Each segment distinguishes whether the checkpoint rules accept a mode from whether its mapped observation is fresh, carried beyond the configured historical freshness threshold, or unknown/unavailable. Freshness describes observation age and does not independently prove compressor operation. Raw integration and meter-scaled allocation are both shown. `current_rules` runs the existing checkpoint allocator; `strict_historical` runs the existing fresh-mode counter-increment allocator. The diagnostic does not write or reclassify history.
 
 A numerical match cannot prove that the original checkpoint used identical observations or mappings. Recorder start-state timestamps may be boundary representations rather than original observation times, Recorder retention can be incomplete, and counter evidence at the end boundary may be absent. The export identifies these limits and reports when the replay does not reproduce the stored totals. Recorder data is read from the current retained history only; InfluxDB is not queried.
+
+
+### Replay diagnostic contract v2
+
+The administrator-only JSON adds `contract_version: 2` and independent `meter_evidence`,
+`power_evidence`, `mode_evidence`, `reconciliation_evidence` and `unresolved_evidence`.
+Existing replay fields and numerical allocations remain unchanged. The older segment
+`mode_evidence_label` is retained for compatibility and can treat a Recorder boundary
+state as fresh; use v2 `mode_evidence` for provenance instead.
+
+Each primary, fallback and actual-DHW observation contains its source entity and state,
+`evidence_origin`, `original_observation_time`, `boundary_reconstructed`,
+`mode_age_known` and `explicit_unavailable`. An observation exactly at the query start
+is `query_boundary_uncertain`: its original time and reconstruction flag are null and
+its age is unknown, because a genuine event at the boundary cannot be distinguished
+from Recorder's initial-state representation. Subsequent Recorder updates are identified
+as same-value updates or state changes where the previous value is available; an update
+is not proof of device communication. A first observation without a previous value is
+`recorded_update_transition_unknown`.
+
+`mode_evidence.intervals` and `seconds_by_confidence` distinguish unknown boundary age,
+fresh observations, carried-forward evidence and unknown or unavailable mode.
+`allocated_kwh_by_confidence` partitions the existing power allocation for diagnostics;
+it does not reclassify the meter or establish verified operation. `power_evidence`
+tracks valid power duration independently from operating-mode availability. Gap energy
+is null when not independently known. `reconciliation_evidence` discloses the existing
+scaling factor and residual. No missing observations are filled. All v2 evidence fields
+are null when Recorder history is unavailable; persisted checkpoint fields remain visible.
+The existing 20,000-observation and 2 MB response limits still apply.
+
+For example, the November 13, 17:00 UTC checkpoint begins with
+`evidence_origin: query_boundary_uncertain`, `original_observation_time: null`,
+`boundary_reconstructed: null` and `mode_age_known: false`. This describes the evidence;
+it does not alter the stored 6.74988 kWh or its heating/DHW allocation.

@@ -72,6 +72,8 @@ async def test_dst_replay_and_missing_recorder_are_read_only(day, start, end):
     assert result["recorder"]["status"] == "no_retained_observations"
     assert result["persisted_checkpoint"]["checksum"] == "saved-checksum"
     assert result["replay"] is None
+    assert result["contract_version"] == 2
+    assert result["mode_evidence"] is None
     assert result["recorder"]["observation_count"] == 0
     db.persisted_daily_with_checkpoints_readonly.assert_called_once_with(day.isoformat())
     reader.async_history_limited.assert_awaited_once()
@@ -140,6 +142,9 @@ async def test_retained_recorder_replay_reproduces_checkpoint_without_writes():
         date(2026, 11, 13), "hp", START.isoformat()))
     assert result["replay"]["comparison"]["reproduces_persisted"] is True
     assert result["replay"]["comparison"]["original_input_identity_verified"] is False
+    assert result["contract_version"] == 2
+    assert result["mode_evidence"]["primary"][0]["original_observation_time"] is None
+    assert result["mode_evidence"]["primary"][0]["source_entity"] == "sensor.mode"
     assert result["replay"]["segment_trace_matches_allocator_coverage"] is True
     assert result["replay"]["strict_historical"]["allocations_kwh"]["unknown"] == pytest.approx(5)
     assert result["persisted_checkpoint"]["checksum"] == "stored"
@@ -289,3 +294,54 @@ async def test_recorder_failure_is_logged_and_replay_is_unavailable(caplog):
     assert "secret-value" not in raw
     assert any(record.exc_info for record in caplog.records)
     db.persisted_daily_with_checkpoints_readonly.assert_called_once()
+
+
+@pytest.mark.parametrize("offset", [0, 6, 12, 18])
+def test_v2_boundary_provenance_does_not_change_checkpoint_allocations(offset):
+    from custom_components.home_energy_intelligence.checkpoint_replay import _quality_evidence_v2
+    start = START + timedelta(hours=offset)
+    end = start + timedelta(hours=6)
+    primary = [StateSample(start, "heating_zones"),
+               StateSample(start + timedelta(hours=2), "heating_zones"),
+               StateSample(start + timedelta(hours=3), "unavailable"),
+               StateSample(start + timedelta(hours=4), "heating_water")]
+    power = [NumericSample(start, 1000)]
+    replay = replay_checkpoint(start, end, primary=primary, fallback=[], actual_dhw=[], power=power,
+        counter=[NumericSample(start, 0), NumericSample(end, 6)], state_map=MAP,
+        maximum_power_gap=timedelta(hours=7))
+    original = json.dumps(replay, sort_keys=True)
+    quality = _quality_evidence_v2(replay, start, primary=primary, fallback=[], actual_dhw=[], power=power,
+        energy_entity="sensor.energy", power_entity="sensor.power", state_entity="sensor.mode",
+        fallback_entity=None, dhw_entity=None, state_attribute=None, freshness=timedelta(hours=1), climate_selection=False)
+    assert json.dumps(replay, sort_keys=True) == original
+    assert quality["contract_version"] == 2
+    boundary, same, unavailable, dhw = quality["mode_evidence"]["primary"]
+    assert boundary["evidence_origin"] == "query_boundary_uncertain"
+    assert boundary["boundary_reconstructed"] is None and not boundary["mode_age_known"]
+    assert boundary["original_observation_time"] is None
+    assert same["evidence_origin"] == "same_value_update"
+    assert unavailable["explicit_unavailable"] and dhw["evidence_origin"] == "state_change"
+    assert quality["mode_evidence"]["seconds_by_confidence"]["boundary_age_unknown"] == 7200
+    assert quality["meter_evidence"]["meter_kwh"] == replay["current_rules"]["meter_kwh"]
+
+
+def test_v2_power_gaps_are_independent_from_mode_and_energy():
+    from custom_components.home_energy_intelligence.checkpoint_replay import _quality_evidence_v2
+    end = START + timedelta(hours=6)
+    a = START + timedelta(minutes=42, seconds=9, microseconds=190143)
+    b = START + timedelta(minutes=42, seconds=19, microseconds=635809)
+    c = START + timedelta(minutes=43, seconds=8, microseconds=585921)
+    d = START + timedelta(minutes=43, seconds=9, microseconds=860044)
+    mode = [StateSample(START, "heating_zones")]
+    power = [NumericSample(START, 1000), NumericSample(a, None), NumericSample(b, 1000),
+             NumericSample(c, None), NumericSample(d, 1000)]
+    replay = replay_checkpoint(START, end, primary=mode, fallback=[], actual_dhw=[], power=power,
+        counter=[NumericSample(START, 0), NumericSample(end, 6)], state_map=MAP,
+        maximum_power_gap=timedelta(hours=7))
+    quality = _quality_evidence_v2(replay, START, primary=mode, fallback=[], actual_dhw=[], power=power,
+        energy_entity="sensor.energy", power_entity="sensor.power", state_entity="sensor.mode",
+        fallback_entity=None, dhw_entity=None, state_attribute=None, freshness=timedelta(hours=1), climate_selection=False)
+    assert quality["power_evidence"]["uncovered_seconds"] == pytest.approx(11.719789)
+    assert quality["unresolved_evidence"]["power_gap_energy_kwh"] is None
+    assert quality["mode_evidence"]["seconds_by_confidence"]["boundary_age_unknown"] == pytest.approx(21600)
+    assert replay["current_rules"]["meter_kwh"] == 6

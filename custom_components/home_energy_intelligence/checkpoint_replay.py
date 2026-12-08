@@ -118,6 +118,101 @@ def replay_checkpoint(start, end, *, primary, fallback, actual_dhw, power, count
           "Power allocations are estimates scaled only under the existing meter reconciliation rule."]}
 
 
+def _mode_observations_v2(samples, start, source_entity, state_attribute=None):
+    """Describe Recorder evidence without claiming query-boundary timestamps are real."""
+    observations = []
+    previous = None
+    for sample in sorted(samples, key=lambda item: item.timestamp):
+        value = str(sample.attributes.get(state_attribute, "unavailable")) if state_attribute else sample.state
+        boundary = sample.timestamp == start
+        # Recorder's include_start_time_state may synthesize the start timestamp;
+        # an exact-time real event is indistinguishable without a raw row identity.
+        if boundary:
+            origin = "query_boundary_uncertain"
+        elif previous is None:
+            origin = "recorded_update_transition_unknown"
+        elif value == previous:
+            origin = "same_value_update"
+        else:
+            origin = "state_change"
+        unavailable = str(value).lower() in {"unknown", "unavailable", "none", ""}
+        observations.append({
+            "effective_time": sample.timestamp.isoformat(),
+            "evidence_origin": origin,
+            "original_observation_time": None if boundary else sample.timestamp.isoformat(),
+            "boundary_reconstructed": None if boundary else False,
+            "mode_age_known": not boundary,
+            "source_entity": source_entity,
+            "source_state": value,
+            "explicit_unavailable": unavailable,
+            "selected_heating": bool(source_entity and source_entity.startswith("climate.")
+                                     and str(value).lower() in {"heat", "heating"}),
+        })
+        previous = value
+    return observations
+
+
+def _quality_evidence_v2(replay, start, *, primary, fallback, actual_dhw, power,
+                         energy_entity, power_entity, state_entity, fallback_entity, dhw_entity,
+                         state_attribute, freshness, climate_selection):
+    """Add compact provenance diagnostics without changing allocator results."""
+    primary_rows = _mode_observations_v2(primary, start, state_entity, state_attribute)
+    observed = {row["effective_time"]: row for row in reversed(primary_rows)}
+    durations = {"fresh_observation": 0.0, "carried_forward_past_freshness": 0.0,
+                 "boundary_age_unknown": 0.0, "unknown_or_unavailable": 0.0}
+    amounts = {key: 0.0 for key in durations}
+    intervals = []
+    power_covered = 0.0
+    power_reasons = {"missing_power", "unavailable_power", "invalid_power", "stale_power", "power_expired_at_boundary"}
+    for segment in replay["segments"]:
+        duration = segment["duration_seconds"]
+        if not power_reasons.intersection(segment["skip_reasons"]):
+            power_covered += duration
+        row = observed.get(segment["mode_observation_utc"])
+        if row is None or row["explicit_unavailable"] or segment["mode_evidence_label"] == "unknown_or_unavailable":
+            status = "unknown_or_unavailable"
+        elif not row["mode_age_known"]:
+            status = "boundary_age_unknown"
+        else:
+            age = datetime.fromisoformat(segment["start_utc"]) - datetime.fromisoformat(row["original_observation_time"])
+            status = "fresh_observation" if age < freshness else "carried_forward_past_freshness"
+        durations[status] += duration
+        if segment["reported_allocation_kwh"] is not None:
+            amounts[status] += segment["reported_allocation_kwh"]
+        key = (segment["mode_observation_utc"], status, segment["checkpoint_mode_category"])
+        if intervals and intervals[-1]["_key"] == key and intervals[-1]["end_utc"] == segment["start_utc"]:
+            intervals[-1]["end_utc"] = segment["end_utc"]
+        else:
+            intervals.append({"_key": key, "start_utc": segment["start_utc"], "end_utc": segment["end_utc"],
+                "observation_time": segment["mode_observation_utc"], "confidence": status,
+                "mode_age_seconds_at_start": ((datetime.fromisoformat(segment["start_utc"]) -
+                    datetime.fromisoformat(row["original_observation_time"])).total_seconds()
+                    if row and row["mode_age_known"] else None),
+                "checkpoint_mode_category": segment["checkpoint_mode_category"],
+                "selected_heating": bool(climate_selection and segment["mode"] in {"heat", "heating"})})
+    for interval in intervals:
+        del interval["_key"]
+    normal = replay["current_rules"]
+    return {
+        "contract_version": 2,
+        "meter_evidence": {"source_entity": energy_entity, "meter_kwh": normal["meter_kwh"],
+                           "reset_count": normal["reset_count"], "rejected_count": normal["rejected_count"]},
+        "power_evidence": {"source_entity": power_entity, "valid_seconds": power_covered,
+                           "period_seconds": normal["period_seconds"],
+                           "uncovered_seconds": max(0.0, normal["period_seconds"] - power_covered)},
+        "mode_evidence": {"primary": primary_rows,
+                          "fallback": _mode_observations_v2(fallback, start, fallback_entity),
+                          "actual_dhw": _mode_observations_v2(actual_dhw, start, dhw_entity),
+                          "intervals": intervals, "seconds_by_confidence": durations,
+                          "allocated_kwh_by_confidence": amounts,
+                          "freshness_seconds": freshness.total_seconds()},
+        "reconciliation_evidence": {"residual_kwh": normal["residual_kwh"],
+                                    "allocation_scaling_factor": replay["allocation_scaling_factor"]},
+        "unresolved_evidence": {"power_gap_energy_kwh": None,
+            "note": "Power-gap energy and original boundary observation times cannot be inferred from these data."},
+    }
+
+
 async def build_checkpoint_recorder_replay(hass, coordinator, local_date, equipment_id, start_utc):
     """Read one stored checkpoint and only its configured Recorder entities."""
     import json
@@ -210,9 +305,15 @@ async def build_checkpoint_recorder_replay(hass, coordinator, local_date, equipm
         replay["comparison"]["source_identity_status"] = "matched" if source_verified else "unverified"
         replay["comparison"]["original_input_identity_verified"] = False
         replay["comparison"]["note"] = "Matching totals alone cannot prove original input identity or historical mapping validity."
+    quality_v2 = _quality_evidence_v2(replay, start, primary=primary, fallback=fallback, actual_dhw=dhw,
+        power=power, energy_entity=item.energy_entity, power_entity=item.power_entity, state_entity=item.state_entity,
+        fallback_entity=fallback_entity, dhw_entity=dhw_entity, state_attribute=item.state_attribute,
+        freshness=timedelta(minutes=freshness), climate_selection=item.state_entity.startswith("climate.")) if replay else {
+            "contract_version": 2, "meter_evidence": None, "power_evidence": None, "mode_evidence": None,
+            "reconciliation_evidence": None, "unresolved_evidence": {"reason": "recorder_history_unavailable"}}
     fields = ("meter_kwh", "allocations_kwh", "residual_kwh", "covered_seconds", "period_seconds",
               "coverage_percent", "quality", "reset_count", "rejected_count", "collected_at")
-    result = {"local_date": local_date.isoformat(), "equipment_id": equipment_id,
+    result = {**quality_v2, "local_date": local_date.isoformat(), "equipment_id": equipment_id,
         "interval_start_utc": start.isoformat(), "interval_end_utc": end.isoformat(),
         "persisted_checkpoint": {**{key: persisted.get(key) for key in fields},
                                  "checksum": row.get("checksum"), "updated_at": row.get("updated_at")},
