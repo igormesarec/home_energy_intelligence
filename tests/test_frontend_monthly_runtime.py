@@ -784,3 +784,13 @@ def test_persisted_daily_diagnostic_download_uses_start_date():
     assert result["request"] == {"type": "home_energy_intelligence/persisted_daily_allocation_export", "local_date": "2026-11-13"}
     assert result["status"]["state"] == "success"
     assert "Download persisted daily allocation JSON (Start date)" in result["controls"]
+
+
+def test_checkpoint_replay_download_uses_selected_date_and_utc_start():
+    result=json.loads(run_panel(r"""
+(async()=>{panel.shadowRoot={querySelector:s=>({'.evidence-export-equipment':{value:'hp'},'.evidence-export-start':{value:'2026-11-13'},'.evidence-export-end':{value:'2026-11-13'},'.evidence-export-entity':{value:'sensor.mode'},'.checkpoint-replay-start':{value:'2026-11-13T17:00:00Z'}}[s])};panel.render=()=>{};let request;global.document={createElement:()=>({click:()=>{}})};global.URL={createObjectURL:()=>'',revokeObjectURL:()=>{}};panel._hass={callWS:async msg=>(request=msg,{json:'{}',filename:'replay.json'})};await panel.downloadCheckpointReplay();process.stdout.write(JSON.stringify({request,status:panel.evidenceExportStatus}));})();
+""", {}))
+    assert result["request"]["local_date"] == "2026-11-13"
+    assert result["request"]["checkpoint_start_utc"] == "2026-11-13T17:00:00Z"
+    assert result["request"]["type"] == "home_energy_intelligence/checkpoint_recorder_replay"
+    assert result["status"]["state"] == "success"

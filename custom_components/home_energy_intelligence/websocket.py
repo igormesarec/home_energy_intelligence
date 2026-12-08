@@ -30,6 +30,7 @@ from .configuration import (
     temperatures_from_config,
 )
 from .const import CONF_CYCLE_HOURS, DOMAIN
+from .checkpoint_replay import build_checkpoint_recorder_replay
 from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics
 from .evidence_export import build_evidence_export, build_increment_trace_export
@@ -70,6 +71,7 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_historical_energy_preview)
     websocket_api.async_register_command(hass, ws_ecodan_evidence_export)
     websocket_api.async_register_command(hass, ws_persisted_daily_allocation_export)
+    websocket_api.async_register_command(hass, ws_checkpoint_recorder_replay)
     websocket_api.async_register_command(hass, ws_ecodan_increment_trace_export)
     websocket_api.async_register_command(hass, ws_electricity_recovery_start)
     websocket_api.async_register_command(hass, ws_electricity_recovery_status)
@@ -1261,6 +1263,35 @@ async def _start_temperature_backfill(hass, connection, msg, *, dry_run: bool):
         connection.send_error(msg["id"], "invalid_range", str(error))
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/checkpoint_recorder_replay",
+    vol.Required("local_date"): str,
+    vol.Required("equipment_id"): str,
+    vol.Required("checkpoint_start_utc"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_checkpoint_recorder_replay(hass, connection, msg):
+    """Export one checkpoint replay; never write Recorder or HEI records."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    try:
+        selected = date.fromisoformat(msg["local_date"])
+        if selected.isoformat() != msg["local_date"]:
+            raise ValueError("Date must use YYYY-MM-DD")
+        content = await build_checkpoint_recorder_replay(hass, coordinator, selected,
+            msg["equipment_id"], msg["checkpoint_start_utc"])
+    except (ValueError, TypeError) as error:
+        connection.send_error(msg["id"], "invalid_export", str(error))
+        return
+    except Exception:
+        connection.send_error(msg["id"], "export_failed", "Checkpoint replay failed; no data was changed")
+        return
+    connection.send_result(msg["id"], {"filename": f"hei-checkpoint-replay-{selected}.json", "json": content})
 
 
 @websocket_api.websocket_command({
