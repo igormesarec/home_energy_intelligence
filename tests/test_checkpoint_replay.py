@@ -35,9 +35,9 @@ def test_missing_boundaries_unavailable_mode_and_stale_power_are_explicit():
         maximum_power_gap=timedelta(minutes=5))
     skipped = [s for s in result["segments"] if s["status"] == "skipped"]
     assert "missing_mode" in skipped[0]["skip_reasons"]
-    assert any("stale_power" in s["skip_reasons"] for s in skipped)
+    assert any("power_expired_at_boundary" in s["skip_reasons"] for s in skipped)
     assert any("unavailable_power" in s["skip_reasons"] for s in skipped)
-    assert any(s["mode"] == "unavailable" and s["mode_evidence_label"] == "unknown" for s in result["segments"])
+    assert any(s["mode"] == "unavailable" and s["mode_evidence_label"] == "unknown_or_unavailable" for s in result["segments"])
     assert result["comparison"]["reproduces_persisted"] is False
 
 
@@ -197,4 +197,56 @@ def test_skipped_boundary_duration_is_exact_and_meter_reconciliation_is_visible(
     assert result["current_rules"]["covered_seconds"] == pytest.approx(21588.280211)
     assert result["current_rules"]["meter_kwh"] == 6
     assert result["allocation_scaling_factor"] > 1
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_mode_evidence_splits_at_freshness_without_changing_allocation():
+    end = START + timedelta(hours=2)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000)],
+        counter=[NumericSample(START, 0), NumericSample(end, 2)], state_map=MAP,
+        freshness=timedelta(minutes=30), maximum_power_gap=timedelta(hours=3))
+    segments = result["segments"]
+    assert [(s["duration_seconds"], s["mode_evidence_label"]) for s in segments] == [
+        (1800, "fresh_observation"), (5400, "carried_forward_past_freshness")]
+    assert all(s["checkpoint_mode_accepted"] and s["checkpoint_mode_category"] == "confirmed_heating" for s in segments)
+    assert result["current_rules"]["allocations_kwh"] == {"confirmed_heating": 2}
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_power_exact_expiry_is_skipped_without_losing_coverage():
+    end = START + timedelta(minutes=20)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    allocated, expired = result["segments"]
+    assert allocated["status"] == "allocated" and allocated["duration_seconds"] == 600
+    assert expired["start_utc"] == (START + timedelta(minutes=10)).isoformat()
+    assert expired["skip_reasons"] == ["power_expired_at_boundary"]
+    assert sum(s["duration_seconds"] for s in result["segments"] if s["status"] == "allocated") == result["current_rules"]["covered_seconds"] == 600
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_new_power_at_exact_expiry_preserves_full_coverage():
+    end = START + timedelta(minutes=20)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000),
+            NumericSample(START + timedelta(minutes=10), 1200)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    assert all(s["status"] == "allocated" for s in result["segments"])
+    assert sum(s["duration_seconds"] for s in result["segments"]) == result["current_rules"]["covered_seconds"] == 1200
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_unmapped_and_missing_modes_are_not_labelled_fresh():
+    end = START + timedelta(minutes=5)
+    result = replay_checkpoint(START, end, primary=[StateSample(START + timedelta(minutes=1), "unexpected")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 500)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    missing, unmapped = result["segments"]
+    assert missing["mode_evidence_label"] == "unknown_or_unavailable"
+    assert missing["checkpoint_mode_accepted"] is False
+    assert unmapped["mode_evidence_label"] == "unknown_or_unavailable"
+    assert unmapped["checkpoint_mode_accepted"] is True
+    assert unmapped["checkpoint_mode_category"] == "heating_assumed"
     assert result["segment_trace_matches_allocator_coverage"] is True

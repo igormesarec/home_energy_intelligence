@@ -42,6 +42,11 @@ def replay_checkpoint(start, end, *, primary, fallback, actual_dhw, power, count
         expiry = s.timestamp + maximum_power_gap
         if start < expiry < end:
             bounds.add(expiry)
+    for s in modes_sorted:
+        expiry = s.timestamp + freshness
+        if start < expiry < end:
+            bounds.add(expiry)
+    configured_modes = {str(key).lower(): value for key, value in state_map.items()}
     segments = []
     for left, right in zip(sorted(bounds), sorted(bounds)[1:]):
         mi, pi = bisect_right(mt, left)-1, bisect_right(pt, left)-1
@@ -55,17 +60,22 @@ def replay_checkpoint(start, end, *, primary, fallback, actual_dhw, power, count
         if p is None: reasons.append("missing_power")
         elif p.value is None: reasons.append("unavailable_power")
         elif not isfinite(p.value) or p.value < 0 or p.value > 25000: reasons.append("invalid_power")
-        elif left-p.timestamp >= maximum_power_gap: reasons.append("stale_power")
+        elif left-p.timestamp > maximum_power_gap: reasons.append("stale_power")
+        elif left-p.timestamp == maximum_power_gap: reasons.append("power_expired_at_boundary")
         raw_mode = str(mode.attributes.get(state_attribute, "unavailable")) if mode and state_attribute else (mode.state if mode else None)
-        category = classifier(mode) if mode and not reasons else None
-        label = ("unknown" if raw_mode in (None, "unknown", "unavailable", "") else
-                 "assumed" if category == "heating_assumed" else "confirmed_by_configured_mode" if category in {"confirmed_heating", "dhw", "cooling", "idle"} else "unknown")
+        checkpoint_category = classifier(mode) if mode else None
+        category = checkpoint_category if mode and not reasons else None
+        mode_age = left-mode.timestamp if mode else None
+        mapped = configured_modes.get(str(raw_mode).lower()) if raw_mode is not None else None
+        label = ("unknown_or_unavailable" if str(raw_mode).lower() in {"none", "unknown", "unavailable", ""} or mapped in {None, "unknown"} else
+                 "fresh_observation" if mode_age < freshness else "carried_forward_past_freshness")
         seconds = (right-left).total_seconds()
         segments.append({"start_utc": left.isoformat(), "end_utc": right.isoformat(), "duration_seconds": seconds,
             "status": "skipped" if reasons else "allocated", "skip_reasons": reasons,
             "mode": raw_mode, "mode_observation_utc": mode.timestamp.isoformat() if mode else None,
-            "mode_age_seconds": (left-mode.timestamp).total_seconds() if mode else None,
-            "mode_evidence_label": label, "category": category,
+            "mode_age_seconds": mode_age.total_seconds() if mode_age is not None else None,
+            "mode_evidence_label": label, "checkpoint_mode_accepted": mode is not None,
+            "checkpoint_mode_category": checkpoint_category, "category": category,
             "power_w": p.value if p and p.value is not None and isfinite(p.value) else None,
             "power_observation_utc": p.timestamp.isoformat() if p else None,
             "raw_integrated_kwh": None if reasons else p.value*seconds/3_600_000})
@@ -100,7 +110,7 @@ def replay_checkpoint(start, end, *, primary, fallback, actual_dhw, power, count
                        "category_differences_kwh": differences},
         "limitations": ["Recorder-only replay uses current mappings and retained observations; original checkpoint inputs are not stored.",
           "Recorder may supply a boundary state; its timestamp does not independently establish its original update time.",
-          "An unchanged Recorder state is not independent proof of a fresh operating observation.",
+          "An unchanged Recorder state is not independent proof of a fresh operating observation; fresh means only within the configured historical age threshold.",
           "Power allocations are estimates scaled only under the existing meter reconciliation rule."]}
 
 
