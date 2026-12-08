@@ -1,0 +1,252 @@
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+import inspect
+import json
+
+import pytest
+
+from custom_components.home_energy_intelligence.checkpoint_replay import build_checkpoint_recorder_replay, replay_checkpoint
+from custom_components.home_energy_intelligence.models import NumericSample, StateSample
+
+
+START = datetime(2026, 11, 13, 17, tzinfo=UTC)
+MAP = {"heating_zones": "confirmed_heating", "heating_water": "dhw"}
+
+
+def test_replay_preserves_normal_allocation_and_strict_unknown_after_expiry():
+    end = START + timedelta(hours=6)
+    power = [NumericSample(START+timedelta(minutes=15*i), 1000) for i in range(25)]
+    counter = [NumericSample(START+timedelta(hours=i), i) for i in range(7)]
+    mode = [StateSample(START, "heating_zones"), StateSample(START+timedelta(hours=3), "heating_water")]
+    persisted = {"meter_kwh": 6, "covered_seconds": 21600, "allocations_kwh": {"confirmed_heating": 3, "dhw": 3}}
+    result = replay_checkpoint(START, end, primary=mode, fallback=[], actual_dhw=[], power=power, counter=counter, state_map=MAP, persisted=persisted)
+    assert result["comparison"]["reproduces_persisted"]
+    assert result["current_rules"]["allocations_kwh"] == pytest.approx({"confirmed_heating": 3, "dhw": 3})
+    assert result["strict_historical"]["allocations_kwh"]["unknown"] == pytest.approx(4)
+    assert sum(s["reported_allocation_kwh"] for s in result["segments"] if s["reported_allocation_kwh"] is not None) == pytest.approx(6)
+
+
+def test_missing_boundaries_unavailable_mode_and_stale_power_are_explicit():
+    end = START+timedelta(minutes=20)
+    result = replay_checkpoint(START, end, primary=[StateSample(START+timedelta(minutes=2), "unavailable")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START+timedelta(minutes=3), 1000),
+        NumericSample(START+timedelta(minutes=12), None)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=5))
+    skipped = [s for s in result["segments"] if s["status"] == "skipped"]
+    assert "missing_mode" in skipped[0]["skip_reasons"]
+    assert any("power_expired_at_boundary" in s["skip_reasons"] for s in skipped)
+    assert any("unavailable_power" in s["skip_reasons"] for s in skipped)
+    assert any(s["mode"] == "unavailable" and s["mode_evidence_label"] == "unknown_or_unavailable" for s in result["segments"])
+    assert result["comparison"]["reproduces_persisted"] is False
+
+
+def test_climate_heat_is_never_strict_confirmed():
+    end = START+timedelta(hours=1)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heat")], fallback=[], actual_dhw=[],
+        power=[NumericSample(START, 1000)], counter=[NumericSample(START, 0), NumericSample(end, 1)],
+        state_map={"heat": "confirmed_heating"}, maximum_power_gap=timedelta(hours=2), climate_selection=True)
+    assert result["strict_historical"]["allocations_kwh"] == {"heating_assumed": 1}
+
+
+def test_endpoint_rejects_non_admin():
+    from homeassistant.exceptions import Unauthorized
+    from custom_components.home_energy_intelligence.websocket import ws_checkpoint_recorder_replay
+    with pytest.raises(Unauthorized):
+        ws_checkpoint_recorder_replay(None, SimpleNamespace(user=SimpleNamespace(is_admin=False)), {"id": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("day,start,end", [(date(2026, 3, 29), "2026-03-28T23:00:00+00:00", "2026-03-29T04:00:00+00:00"),
+                                           (date(2026, 10, 25), "2026-10-24T22:00:00+00:00", "2026-10-25T05:00:00+00:00")])
+async def test_dst_replay_and_missing_recorder_are_read_only(day, start, end):
+    cp = {"device": "hp", "interval_start_utc": start, "interval_end_utc": end, "updated_at": "2026-11-14T00:00:00+00:00",
+          "checksum": "saved-checksum", "payload": {"meter_kwh": 1, "covered_seconds": 0, "allocations_kwh": {}}}
+    db = SimpleNamespace(persisted_daily_with_checkpoints_readonly=Mock(return_value=({"local_date": day.isoformat()}, [cp])))
+    reader = SimpleNamespace(async_history_limited=AsyncMock(return_value={}))
+    coordinator = SimpleNamespace(database=db, reader=reader, timezone="Europe/Ljubljana",
+        config={"equipment": [{"equipment_id": "hp", "display_name": "HP", "kind": "heat_pump",
+          "energy_entity": "sensor.energy", "power_entity": "sensor.power", "state_entity": "sensor.mode", "state_map": MAP}]})
+    async def executor(fn, *args): return fn(*args)
+    result = json.loads(await build_checkpoint_recorder_replay(SimpleNamespace(async_add_executor_job=executor), coordinator, day, "hp", start))
+    assert result["recorder"]["status"] == "no_retained_observations"
+    assert result["persisted_checkpoint"]["checksum"] == "saved-checksum"
+    assert result["replay"]["comparison"]["reproduces_persisted"] is False
+    assert all(s["status"] == "skipped" for s in result["replay"]["segments"])
+    db.persisted_daily_with_checkpoints_readonly.assert_called_once_with(day.isoformat())
+    reader.async_history_limited.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recorder_limits_and_mismatched_source_are_rejected(monkeypatch):
+    from custom_components.home_energy_intelligence import checkpoint_replay as module
+    cp = {"device": "hp", "interval_start_utc": START.isoformat(), "interval_end_utc": (START+timedelta(hours=6)).isoformat(),
+          "checksum": "x", "updated_at": START.isoformat(), "payload": {"source_provenance": {"energy_entity": "sensor.other"}}}
+    db = SimpleNamespace(persisted_daily_with_checkpoints_readonly=Mock(return_value=({"local_date": "2026-11-13"}, [cp])))
+    reader = SimpleNamespace(async_history_limited=AsyncMock(return_value={}))
+    coordinator = SimpleNamespace(database=db, reader=reader, timezone="Europe/Ljubljana",
+        config={"equipment": [{"equipment_id": "hp", "display_name": "HP", "kind": "heat_pump",
+          "energy_entity": "sensor.energy", "power_entity": "sensor.power", "state_entity": "sensor.mode", "state_map": MAP}]})
+    async def executor(fn, *args): return fn(*args)
+    hass = SimpleNamespace(async_add_executor_job=executor)
+    with pytest.raises(ValueError, match="does not match"):
+        await build_checkpoint_recorder_replay(hass, coordinator, date(2026, 11, 13), "hp", START.isoformat())
+    reader.async_history_limited.assert_not_awaited()
+    cp["payload"]["source_provenance"] = {}
+    monkeypatch.setattr(module, "MAX_OBSERVATIONS", 0)
+    reader.async_history_limited.return_value = {"sensor.mode": [SimpleNamespace(last_updated=START, state="heat", attributes={})]}
+    with pytest.raises(ValueError, match="observation limit"):
+        await build_checkpoint_recorder_replay(hass, coordinator, date(2026, 11, 13), "hp", START.isoformat())
+    monkeypatch.setattr(module, "MAX_OBSERVATIONS", 20000)
+    monkeypatch.setattr(module, "MAX_RESPONSE_BYTES", 1)
+    reader.async_history_limited.return_value = {}
+    with pytest.raises(ValueError, match="size limit"):
+        await build_checkpoint_recorder_replay(hass, coordinator, date(2026, 11, 13), "hp", START.isoformat())
+
+
+@pytest.mark.asyncio
+async def test_websocket_returns_json_and_no_recovery_calls(monkeypatch):
+    from custom_components.home_energy_intelligence import websocket
+    result = AsyncMock(return_value='{"status":"read-only"}')
+    monkeypatch.setattr(websocket, "_coordinator", lambda hass: SimpleNamespace())
+    monkeypatch.setattr(websocket, "build_checkpoint_recorder_replay", result)
+    conn = SimpleNamespace(send_result=Mock(), send_error=Mock())
+    handler = inspect.unwrap(websocket.ws_checkpoint_recorder_replay)
+    await handler(None, conn, {"id": 1, "local_date": "2026-11-13", "equipment_id": "hp", "checkpoint_start_utc": START.isoformat()})
+    assert json.loads(conn.send_result.call_args.args[1]["json"])["status"] == "read-only"
+    result.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retained_recorder_replay_reproduces_checkpoint_without_writes():
+    end = START + timedelta(hours=6)
+    cp = {"device": "hp", "interval_start_utc": START.isoformat(), "interval_end_utc": end.isoformat(),
+          "checksum": "stored", "updated_at": end.isoformat(), "payload": {"meter_kwh": 6,
+          "covered_seconds": 21600, "period_seconds": 21600, "allocations_kwh": {"confirmed_heating": 6},
+          "residual_kwh": 0, "quality": "good", "reset_count": 0, "rejected_count": 0,
+          "source_provenance": {"energy_entity": "sensor.energy", "power_entity": "sensor.power", "state_entity": "sensor.mode"}}}
+    db = SimpleNamespace(persisted_daily_with_checkpoints_readonly=Mock(return_value=({"local_date": "2026-11-13"}, [cp])))
+    def state(t, value, unit=None):
+        return SimpleNamespace(last_updated=t, state=str(value), attributes={"unit_of_measurement": unit} if unit else {})
+    rows = {"sensor.mode": [state(START, "heating_zones")],
+            "sensor.power": [state(START+timedelta(minutes=15*i), 1000, "W") for i in range(25)],
+            "sensor.energy": [state(START+timedelta(hours=i), i, "kWh") for i in range(7)]}
+    reader = SimpleNamespace(async_history_limited=AsyncMock(return_value=rows))
+    coordinator = SimpleNamespace(database=db, reader=reader, timezone="Europe/Ljubljana",
+        config={"equipment": [{"equipment_id": "hp", "display_name": "HP", "kind": "heat_pump",
+          "energy_entity": "sensor.energy", "power_entity": "sensor.power", "state_entity": "sensor.mode", "state_map": MAP}]})
+    async def executor(fn, *args): return fn(*args)
+    result = json.loads(await build_checkpoint_recorder_replay(SimpleNamespace(async_add_executor_job=executor), coordinator,
+        date(2026, 11, 13), "hp", START.isoformat()))
+    assert result["replay"]["comparison"]["reproduces_persisted"] is True
+    assert result["replay"]["comparison"]["original_input_identity_verified"] is False
+    assert result["replay"]["segment_trace_matches_allocator_coverage"] is True
+    assert result["replay"]["strict_historical"]["allocations_kwh"]["unknown"] == pytest.approx(5)
+    assert result["persisted_checkpoint"]["checksum"] == "stored"
+    db.persisted_daily_with_checkpoints_readonly.assert_called_once()
+    reader.async_history_limited.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recorder_preflight_bounds_all_state_rows_without_dropping_attributes(monkeypatch):
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from homeassistant.components import recorder as ha_recorder
+    from homeassistant.components.recorder import history, util
+    from custom_components.home_energy_intelligence.recorder import RecorderReader
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE states_meta (metadata_id INTEGER PRIMARY KEY, entity_id TEXT)"))
+        connection.execute(text("CREATE TABLE states (state_id INTEGER PRIMARY KEY, metadata_id INTEGER, last_updated_ts FLOAT)"))
+        connection.execute(text("INSERT INTO states_meta VALUES (1, 'sensor.mode')"))
+        for i in range(3):
+            connection.execute(text("INSERT INTO states VALUES (:id, 1, :stamp)"), {"id": i+1, "stamp": START.timestamp()+i+1})
+    session = Session(engine)
+    @contextmanager
+    def readonly_session(**kwargs):
+        assert kwargs["read_only"] is True
+        yield session
+    async def executor(fn, *args): return fn(*args)
+    instance = SimpleNamespace(states_meta_manager=SimpleNamespace(active=True), async_add_executor_job=executor)
+    monkeypatch.setattr(ha_recorder, "get_instance", lambda hass: instance)
+    monkeypatch.setattr(util, "session_scope", readonly_session)
+    supplied = {"sensor.mode": [SimpleNamespace(attributes={"hvac_action": "heating"})]}
+    read = Mock(return_value=supplied)
+    monkeypatch.setattr(history, "get_significant_states_with_session", read)
+    reader = RecorderReader(SimpleNamespace())
+    with pytest.raises(ValueError, match="observation limit"):
+        await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 3)
+    read.assert_not_called()
+    assert await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 5) == supplied
+    assert read.call_args.kwargs["significant_changes_only"] is False
+    assert read.call_args.kwargs["no_attributes"] is False
+    session.close()
+
+
+def test_skipped_boundary_duration_is_exact_and_meter_reconciliation_is_visible():
+    end = START + timedelta(hours=6)
+    first_power = START + timedelta(seconds=11.719789)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(first_power, 1000)],
+        counter=[NumericSample(START, 0), NumericSample(end, 6)], state_map=MAP,
+        maximum_power_gap=timedelta(hours=7))
+    skipped = [segment for segment in result["segments"] if segment["status"] == "skipped"]
+    assert len(skipped) == 1 and skipped[0]["skip_reasons"] == ["missing_power"]
+    assert skipped[0]["duration_seconds"] == pytest.approx(11.719789)
+    assert result["current_rules"]["covered_seconds"] == pytest.approx(21588.280211)
+    assert result["current_rules"]["meter_kwh"] == 6
+    assert result["allocation_scaling_factor"] > 1
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_mode_evidence_splits_at_freshness_without_changing_allocation():
+    end = START + timedelta(hours=2)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000)],
+        counter=[NumericSample(START, 0), NumericSample(end, 2)], state_map=MAP,
+        freshness=timedelta(minutes=30), maximum_power_gap=timedelta(hours=3))
+    segments = result["segments"]
+    assert [(s["duration_seconds"], s["mode_evidence_label"]) for s in segments] == [
+        (1800, "fresh_observation"), (5400, "carried_forward_past_freshness")]
+    assert all(s["checkpoint_mode_accepted"] and s["checkpoint_mode_category"] == "confirmed_heating" for s in segments)
+    assert result["current_rules"]["allocations_kwh"] == {"confirmed_heating": 2}
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_power_exact_expiry_is_skipped_without_losing_coverage():
+    end = START + timedelta(minutes=20)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    allocated, expired = result["segments"]
+    assert allocated["status"] == "allocated" and allocated["duration_seconds"] == 600
+    assert expired["start_utc"] == (START + timedelta(minutes=10)).isoformat()
+    assert expired["skip_reasons"] == ["power_expired_at_boundary"]
+    assert sum(s["duration_seconds"] for s in result["segments"] if s["status"] == "allocated") == result["current_rules"]["covered_seconds"] == 600
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_new_power_at_exact_expiry_preserves_full_coverage():
+    end = START + timedelta(minutes=20)
+    result = replay_checkpoint(START, end, primary=[StateSample(START, "heating_zones")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 1000),
+            NumericSample(START + timedelta(minutes=10), 1200)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    assert all(s["status"] == "allocated" for s in result["segments"])
+    assert sum(s["duration_seconds"] for s in result["segments"]) == result["current_rules"]["covered_seconds"] == 1200
+    assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+def test_unmapped_and_missing_modes_are_not_labelled_fresh():
+    end = START + timedelta(minutes=5)
+    result = replay_checkpoint(START, end, primary=[StateSample(START + timedelta(minutes=1), "unexpected")],
+        fallback=[], actual_dhw=[], power=[NumericSample(START, 500)], counter=[], state_map=MAP,
+        maximum_power_gap=timedelta(minutes=10))
+    missing, unmapped = result["segments"]
+    assert missing["mode_evidence_label"] == "unknown_or_unavailable"
+    assert missing["checkpoint_mode_accepted"] is False
+    assert unmapped["mode_evidence_label"] == "unknown_or_unavailable"
+    assert unmapped["checkpoint_mode_accepted"] is True
+    assert unmapped["checkpoint_mode_category"] == "heating_assumed"
+    assert result["segment_trace_matches_allocator_coverage"] is True

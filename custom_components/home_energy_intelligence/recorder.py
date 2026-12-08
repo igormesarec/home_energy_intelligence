@@ -34,6 +34,48 @@ class RecorderReader:
             )
         )
 
+    async def async_history_limited(self, entity_ids: list[str], start: datetime,
+                                    end: datetime, maximum_observations: int) -> dict[str, list[Any]]:
+        """Bound an all-state Recorder read before materializing history.
+
+        The preflight counts all selected entity state rows (including
+        attribute-only updates) and reserves a boundary row per entity. Both
+        operations use the same read-only Recorder session. Older schemas are
+        rejected rather than queried without a reliable bound.
+        """
+        if not entity_ids or maximum_observations <= len(entity_ids):
+            raise ValueError("Invalid bounded Recorder query")
+        from homeassistant.components.recorder import get_instance, history
+        from homeassistant.components.recorder.db_schema import States, StatesMeta
+        from homeassistant.components.recorder.util import session_scope
+        from sqlalchemy import select
+
+        instance = get_instance(self.hass)
+        if not instance.states_meta_manager.active:
+            raise ValueError("Bounded replay requires a modern Recorder schema")
+        entities = sorted(set(entity_ids))
+        limit = maximum_observations - len(entities)
+
+        def read():
+            with session_scope(hass=self.hass, read_only=True) as session:
+                metadata = select(StatesMeta.metadata_id).where(StatesMeta.entity_id.in_(entities))
+                query = (select(States.state_id).where(
+                    States.metadata_id.in_(metadata),
+                    States.last_updated_ts >= start.timestamp(),
+                    States.last_updated_ts <= end.timestamp(),
+                ).limit(limit + 1))
+                if sum(1 for _ in session.execute(query)) > limit:
+                    raise ValueError("Recorder observation limit exceeded; replay unavailable without truncation")
+                rows = history.get_significant_states_with_session(
+                    self.hass, session, start, end, entity_ids=entities,
+                    include_start_time_state=True, significant_changes_only=False,
+                    minimal_response=False, no_attributes=False,
+                )
+                if sum(len(rows.get(entity, [])) for entity in entities) > maximum_observations:
+                    raise ValueError("Recorder observation limit exceeded; replay unavailable without truncation")
+                return rows
+        return await instance.async_add_executor_job(read)
+
     async def async_statistics(self, statistic_ids: set[str], start: datetime,
                                end: datetime) -> dict[str, list[dict[str, Any]]]:
         if not statistic_ids:
