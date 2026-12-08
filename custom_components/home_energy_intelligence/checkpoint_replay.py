@@ -5,10 +5,14 @@ from bisect import bisect_left, bisect_right
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from math import isfinite
+import logging
 
 from .allocation import allocate_interval, allocate_historical_counter_increments, configurable_classifier
 from .historical_modes import historical_heat_pump_modes
 from .models import StateSample
+from .recorder import RecorderReplayError
+
+_LOGGER = logging.getLogger(__name__)
 
 MAX_OBSERVATIONS = 20000
 MAX_RESPONSE_BYTES = 2_000_000
@@ -173,11 +177,14 @@ async def build_checkpoint_recorder_replay(hass, coordinator, local_date, equipm
         raise ValueError("Too many diagnostic source entities")
     try:
         history = await coordinator.reader.async_history_limited(entities, start, end, MAX_OBSERVATIONS)
-        recorder_error = None
+        recorder_error = recorder_error_stage = None
+    except RecorderReplayError as error:
+        history, recorder_error, recorder_error_stage = {}, error.error_type, error.stage
     except ValueError:
         raise
     except Exception as error:
-        history, recorder_error = {}, type(error).__name__
+        _LOGGER.exception("Recorder checkpoint replay failed at recorder_read")
+        history, recorder_error, recorder_error_stage = {}, type(error).__name__, "recorder_read"
     count = sum(len(history.get(entity, [])) for entity in entities)
     if count > MAX_OBSERVATIONS:
         raise ValueError("Recorder observation limit exceeded; replay unavailable without truncation")
@@ -189,18 +196,20 @@ async def build_checkpoint_recorder_replay(hass, coordinator, local_date, equipm
     freshness = int(coordinator.config.get("historical_mode_freshness_minutes", 60))
     if not 1 <= freshness <= 1440:
         raise ValueError("Historical freshness configuration is invalid")
-    replay = await hass.async_add_executor_job(partial(
-        replay_checkpoint, start, end, primary=primary, fallback=fallback, actual_dhw=dhw,
-        power=power, counter=counter, state_map=item.state_map, state_attribute=item.state_attribute,
-        freshness=timedelta(minutes=freshness),
-        maximum_power_gap=timedelta(minutes=int(coordinator.config.get("maximum_power_gap_minutes", 30))),
-        maximum_delta=float(coordinator.config.get("counter_jump_limit_kwh", 500)), persisted=persisted,
-        climate_selection=item.state_entity.startswith("climate.")))
-    source_verified = all(stored_source.get(key) == value for key, value in (("energy_entity", item.energy_entity),
-        ("power_entity", item.power_entity), ("state_entity", item.state_entity)))
-    replay["comparison"]["source_identity_status"] = "matched" if source_verified else "unverified"
-    replay["comparison"]["original_input_identity_verified"] = False
-    replay["comparison"]["note"] = "Matching totals alone cannot prove original input identity or historical mapping validity."
+    replay = None
+    if count and not recorder_error:
+        replay = await hass.async_add_executor_job(partial(
+            replay_checkpoint, start, end, primary=primary, fallback=fallback, actual_dhw=dhw,
+            power=power, counter=counter, state_map=item.state_map, state_attribute=item.state_attribute,
+            freshness=timedelta(minutes=freshness),
+            maximum_power_gap=timedelta(minutes=int(coordinator.config.get("maximum_power_gap_minutes", 30))),
+            maximum_delta=float(coordinator.config.get("counter_jump_limit_kwh", 500)), persisted=persisted,
+            climate_selection=item.state_entity.startswith("climate.")))
+        source_verified = all(stored_source.get(key) == value for key, value in (("energy_entity", item.energy_entity),
+            ("power_entity", item.power_entity), ("state_entity", item.state_entity)))
+        replay["comparison"]["source_identity_status"] = "matched" if source_verified else "unverified"
+        replay["comparison"]["original_input_identity_verified"] = False
+        replay["comparison"]["note"] = "Matching totals alone cannot prove original input identity or historical mapping validity."
     fields = ("meter_kwh", "allocations_kwh", "residual_kwh", "covered_seconds", "period_seconds",
               "coverage_percent", "quality", "reset_count", "rejected_count", "collected_at")
     result = {"local_date": local_date.isoformat(), "equipment_id": equipment_id,
@@ -210,10 +219,11 @@ async def build_checkpoint_recorder_replay(hass, coordinator, local_date, equipm
         "source_entities": {"energy": item.energy_entity, "power": item.power_entity, "primary": item.state_entity,
                             "fallback": fallback_entity, "actual_dhw": dhw_entity},
         "recorder": {"status": "error" if recorder_error else "available" if count else "no_retained_observations",
-                     "error": recorder_error, "observation_count": count,
-                     "source_counts": {entity: len(history.get(entity, [])) for entity in entities},
+                     "error": recorder_error, "error_stage": recorder_error_stage,
+                     "observation_count": None if recorder_error else count,
+                     "source_counts": None if recorder_error else {entity: len(history.get(entity, [])) for entity in entities},
                      "query_start_utc": start.isoformat(), "query_end_utc": end.isoformat(),
-                     "boundary_evidence": {"mode_at_or_before_start": any(s.timestamp <= start for s in primary),
+                     "boundary_evidence": None if recorder_error else {"mode_at_or_before_start": any(s.timestamp <= start for s in primary),
                          "power_at_or_before_start": any(s.timestamp <= start for s in power),
                          "counter_at_or_before_start": any(s.timestamp <= start for s in counter),
                          "counter_at_end": any(s.timestamp == end for s in counter)},

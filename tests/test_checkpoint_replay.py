@@ -71,8 +71,8 @@ async def test_dst_replay_and_missing_recorder_are_read_only(day, start, end):
     result = json.loads(await build_checkpoint_recorder_replay(SimpleNamespace(async_add_executor_job=executor), coordinator, day, "hp", start))
     assert result["recorder"]["status"] == "no_retained_observations"
     assert result["persisted_checkpoint"]["checksum"] == "saved-checksum"
-    assert result["replay"]["comparison"]["reproduces_persisted"] is False
-    assert all(s["status"] == "skipped" for s in result["replay"]["segments"])
+    assert result["replay"] is None
+    assert result["recorder"]["observation_count"] == 0
     db.persisted_daily_with_checkpoints_readonly.assert_called_once_with(day.isoformat())
     reader.async_history_limited.assert_awaited_once()
 
@@ -181,6 +181,21 @@ async def test_recorder_preflight_bounds_all_state_rows_without_dropping_attribu
     assert await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 5) == supplied
     assert read.call_args.kwargs["significant_changes_only"] is False
     assert read.call_args.kwargs["no_attributes"] is False
+    # Current HA managers no longer expose the legacy active flag.
+    instance.states_meta_manager = SimpleNamespace()
+    assert await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 5) == supplied
+    read.side_effect = AttributeError("sensitive failure")
+    from custom_components.home_energy_intelligence.recorder import RecorderReplayError
+    with pytest.raises(RecorderReplayError) as query_failure:
+        await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 5)
+    assert (query_failure.value.stage, query_failure.value.error_type) == ("history_query", "AttributeError")
+    assert "sensitive failure" not in str(query_failure.value)
+    read.side_effect = None
+    instance.states_meta_manager = SimpleNamespace(active=False)
+    from custom_components.home_energy_intelligence.recorder import RecorderReplayError
+    with pytest.raises(RecorderReplayError) as failure:
+        await reader.async_history_limited(["sensor.mode"], START, START+timedelta(minutes=1), 5)
+    assert failure.value.stage == "recorder_instance"
     session.close()
 
 
@@ -250,3 +265,27 @@ def test_unmapped_and_missing_modes_are_not_labelled_fresh():
     assert unmapped["checkpoint_mode_accepted"] is True
     assert unmapped["checkpoint_mode_category"] == "heating_assumed"
     assert result["segment_trace_matches_allocator_coverage"] is True
+
+
+@pytest.mark.asyncio
+async def test_recorder_failure_is_logged_and_replay_is_unavailable(caplog):
+    cp = {"device": "hp", "interval_start_utc": START.isoformat(),
+          "interval_end_utc": (START + timedelta(hours=6)).isoformat(),
+          "checksum": "saved", "payload": {"meter_kwh": 6.74988}}
+    db = SimpleNamespace(persisted_daily_with_checkpoints_readonly=Mock(return_value=({"local_date": "2026-11-13"}, [cp])))
+    reader = SimpleNamespace(async_history_limited=AsyncMock(side_effect=AttributeError("secret-value")))
+    coordinator = SimpleNamespace(database=db, reader=reader, timezone="Europe/Ljubljana",
+        config={"equipment": [{"equipment_id": "hp", "display_name": "HP", "kind": "heat_pump",
+          "energy_entity": "sensor.energy", "power_entity": "sensor.power", "state_entity": "sensor.mode", "state_map": MAP}]})
+    async def executor(fn, *args): return fn(*args)
+    raw = await build_checkpoint_recorder_replay(SimpleNamespace(async_add_executor_job=executor), coordinator, date(2026, 11, 13), "hp", START.isoformat())
+    result = json.loads(raw)
+    assert result["recorder"]["status"] == "error"
+    assert result["recorder"]["error"] == "AttributeError"
+    assert result["recorder"]["error_stage"] == "recorder_read"
+    assert result["recorder"]["observation_count"] is None
+    assert result["replay"] is None
+    assert result["persisted_checkpoint"]["meter_kwh"] == 6.74988
+    assert "secret-value" not in raw
+    assert any(record.exc_info for record in caplog.records)
+    db.persisted_daily_with_checkpoints_readonly.assert_called_once()
