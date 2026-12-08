@@ -4,10 +4,27 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from functools import partial
+import logging
 from typing import Any
 
 from .models import NumericSample, StateSample
 from .units import IncompatibleUnitError, normalize_value, normalized_unit
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class RecorderReplayError(Exception):
+    """Sanitized failure of a bounded Recorder read."""
+
+    def __init__(self, stage: str, error_type: str) -> None:
+        self.stage = stage
+        self.error_type = error_type
+        super().__init__(f"Recorder replay failed at {stage}: {error_type}")
+
+
+class RecorderReplayLimitError(ValueError):
+    """A bounded replay request exceeded its observation limit."""
 
 
 class RecorderReader:
@@ -45,36 +62,59 @@ class RecorderReader:
         """
         if not entity_ids or maximum_observations <= len(entity_ids):
             raise ValueError("Invalid bounded Recorder query")
-        from homeassistant.components.recorder import get_instance, history
-        from homeassistant.components.recorder.db_schema import States, StatesMeta
-        from homeassistant.components.recorder.util import session_scope
-        from sqlalchemy import select
+        stage = "imports"
+        try:
+            from homeassistant.components.recorder import get_instance, history
+            from homeassistant.components.recorder.db_schema import States, StatesMeta
+            from homeassistant.components.recorder.util import session_scope
+            from sqlalchemy import select
 
-        instance = get_instance(self.hass)
-        if not instance.states_meta_manager.active:
-            raise ValueError("Bounded replay requires a modern Recorder schema")
-        entities = sorted(set(entity_ids))
-        limit = maximum_observations - len(entities)
+            stage = "recorder_instance"
+            instance = get_instance(self.hass)
+            manager = instance.states_meta_manager
+            # Newer HA versions no longer expose the legacy migration flag.
+            # The bounded SQL preflight still verifies the modern schema.
+            if getattr(manager, "active", True) is False:
+                raise RuntimeError("Recorder metadata migration is incomplete")
+            entities = sorted(set(entity_ids))
+            limit = maximum_observations - len(entities)
 
-        def read():
-            with session_scope(hass=self.hass, read_only=True) as session:
-                metadata = select(StatesMeta.metadata_id).where(StatesMeta.entity_id.in_(entities))
-                query = (select(States.state_id).where(
-                    States.metadata_id.in_(metadata),
-                    States.last_updated_ts >= start.timestamp(),
-                    States.last_updated_ts <= end.timestamp(),
-                ).limit(limit + 1))
-                if sum(1 for _ in session.execute(query)) > limit:
-                    raise ValueError("Recorder observation limit exceeded; replay unavailable without truncation")
-                rows = history.get_significant_states_with_session(
-                    self.hass, session, start, end, entity_ids=entities,
-                    include_start_time_state=True, significant_changes_only=False,
-                    minimal_response=False, no_attributes=False,
-                )
-                if sum(len(rows.get(entity, [])) for entity in entities) > maximum_observations:
-                    raise ValueError("Recorder observation limit exceeded; replay unavailable without truncation")
-                return rows
-        return await instance.async_add_executor_job(read)
+            def read():
+                read_stage = "session"
+                try:
+                    with session_scope(hass=self.hass, read_only=True) as session:
+                        read_stage = "bounded_preflight"
+                        metadata = select(StatesMeta.metadata_id).where(StatesMeta.entity_id.in_(entities))
+                        query = (select(States.state_id).where(
+                            States.metadata_id.in_(metadata),
+                            States.last_updated_ts >= start.timestamp(),
+                            States.last_updated_ts <= end.timestamp(),
+                        ).limit(limit + 1))
+                        if sum(1 for _ in session.execute(query)) > limit:
+                            raise RecorderReplayLimitError("Recorder observation limit exceeded; replay unavailable without truncation")
+                        read_stage = "history_query"
+                        rows = history.get_significant_states_with_session(
+                            self.hass, session, start, end, entity_ids=entities,
+                            include_start_time_state=True, significant_changes_only=False,
+                            minimal_response=False, no_attributes=False,
+                        )
+                        read_stage = "history_validation"
+                        if sum(len(rows.get(entity, [])) for entity in entities) > maximum_observations:
+                            raise RecorderReplayLimitError("Recorder observation limit exceeded; replay unavailable without truncation")
+                        return rows
+                except RecorderReplayLimitError:
+                    raise
+                except Exception as error:
+                    _LOGGER.exception("Recorder checkpoint replay failed at %s", read_stage)
+                    raise RecorderReplayError(read_stage, type(error).__name__) from error
+
+            stage = "executor"
+            return await instance.async_add_executor_job(read)
+        except (RecorderReplayError, RecorderReplayLimitError):
+            raise
+        except Exception as error:
+            _LOGGER.exception("Recorder checkpoint replay failed at %s", stage)
+            raise RecorderReplayError(stage, type(error).__name__) from error
 
     async def async_statistics(self, statistic_ids: set[str], start: datetime,
                                end: datetime) -> dict[str, list[dict[str, Any]]]:
