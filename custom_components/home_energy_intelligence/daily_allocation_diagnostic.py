@@ -1,7 +1,11 @@
 """Read-only explanation of persisted History allocation and canonical gates."""
 from __future__ import annotations
 
+from datetime import date, datetime
+from math import isfinite
+
 from .analytics import _classification_coverage, _number, attach_canonical, daily_coverage, derive_record_quality
+from .timeutils import cycle_boundaries
 
 
 PROVENANCE_KEYS = ("energy_entity", "energy_entity_id", "state_entity", "state_entity_id",
@@ -102,3 +106,53 @@ def daily_allocation_diagnostic(record, equipment, timezone, temperature_ids=(),
             "canonical_dhw_unavailable_reasons": failure_reasons({"heat_pump"}) if energy.get("dhw_kwh") is None else [],
             "notes": ["Known subtotals are the canonical History values; assumed and residual evidence can overlap and must not be added twice.",
                       "A stored partial quality can make daily quality partial while the separate canonical equipment quality gate remains eligible."]}
+
+
+def checkpoint_diagnostic(record, equipment, checkpoints, timezone, cycle_hours=6):
+    """Describe current stored checkpoint payloads; do not infer missing intervals."""
+    boundaries = cycle_boundaries(date.fromisoformat(record["local_date"]), timezone, cycle_hours)
+    expected = [(a.isoformat(), b.isoformat()) for a, b in zip(boundaries, boundaries[1:])]
+    output = []
+    for item in equipment:
+        equipment_id = str(item["equipment_id"])
+        stored = [row for row in checkpoints if row.get("device") == equipment_id]
+        slots = {(row["interval_start_utc"], row["interval_end_utc"]): row for row in stored}
+        matched = [slots[slot] for slot in expected if slot in slots]
+        entries = []
+        for row in stored:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            covered, period = _number(payload.get("covered_seconds")), _number(payload.get("period_seconds"))
+            gap = (period-covered if covered is not None and period is not None and isfinite(covered)
+                   and isfinite(period) and 0 <= covered <= period else None)
+            after_daily = None
+            try:
+                after_daily = datetime.fromisoformat(row["updated_at"]) > datetime.fromisoformat(record["updated_at"])
+            except (KeyError, ValueError, TypeError):
+                pass
+            entries.append({"interval_start_utc": row["interval_start_utc"], "interval_end_utc": row["interval_end_utc"],
+                "matches_current_cycle_boundaries": (row["interval_start_utc"], row["interval_end_utc"]) in expected,
+                "meter_kwh": payload.get("meter_kwh"), "categories_kwh": payload.get("allocations_kwh"),
+                "residual_kwh": payload.get("residual_kwh"), "covered_seconds": covered, "period_seconds": period,
+                "uncovered_seconds": gap, "coverage_percent": payload.get("coverage_percent"), "quality": payload.get("quality"),
+                "reset_count": payload.get("reset_count"), "rejected_count": payload.get("rejected_count"),
+                "source_provenance": _provenance(payload.get("source_provenance")), "collected_at": payload.get("collected_at"),
+                "updated_at": row.get("updated_at"), "updated_after_daily_record": after_daily, "checksum": row.get("checksum"),
+                "uncovered_intervals": None, "uncovered_interval_reason": "not recorded in checkpoint payload"})
+        covered_values = [_number((row.get("payload") if isinstance(row.get("payload"), dict) else {}).get("covered_seconds")) for row in matched]
+        coverage_sum = (sum(covered_values) if matched and all(v is not None and isfinite(v) for v in covered_values) else None)
+        daily_allocation = (record.get("allocations") or {}).get(equipment_id) or {}
+        daily_covered = _number(daily_allocation.get("covered_seconds"))
+        comparable = bool(expected and len(matched) == len(expected)
+                          and daily_allocation.get("checkpoint_intervals") == len(expected))
+        output.append({"equipment_id": equipment_id, "enabled": item.get("enabled", True),
+            "current_boundary_matches": len(matched), "daily_record_checkpoint_count": daily_allocation.get("checkpoint_intervals"),
+            "missing_current_boundaries": [{"start_utc": a, "end_utc": b} for a,b in expected if (a,b) not in slots],
+            "current_matched_covered_seconds": coverage_sum, "daily_record_covered_seconds": daily_covered,
+            "covered_seconds_difference": coverage_sum-daily_covered if comparable and coverage_sum is not None and daily_covered is not None else None,
+            "coverage_comparison_status": "current_full_set_only_not_historical_identity" if comparable else "incomplete_or_unknown_checkpoint_set",
+            "checkpoints": entries})
+    return {"current_cycle_hours": cycle_hours, "equipment": output,
+            "limitations": ["Matching uses the current cycle configuration, which may differ from the configuration used at daily aggregation.",
+                "Current checkpoint rows may have changed since daily aggregation; matching boundaries and totals do not prove historical identity.",
+                "Checkpoint payloads do not store the times or reasons for uncovered intervals, nor the original power or mode observations.",
+                "Recorder evidence must be inspected separately; this export does not query or reprocess it."]}

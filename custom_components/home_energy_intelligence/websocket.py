@@ -29,8 +29,8 @@ from .configuration import (
     equipment_temperature_mappings,
     temperatures_from_config,
 )
-from .const import DOMAIN
-from .daily_allocation_diagnostic import daily_allocation_diagnostic
+from .const import CONF_CYCLE_HOURS, DOMAIN
+from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .monthly import (
@@ -1279,7 +1279,8 @@ async def ws_persisted_daily_allocation_export(hass, connection, msg):
         selected = date.fromisoformat(msg["local_date"])
         if selected.isoformat() != msg["local_date"]:
             raise ValueError("Date must use YYYY-MM-DD")
-        record = await hass.async_add_executor_job(coordinator.database.persisted_daily_readonly, selected.isoformat())
+        record, checkpoints = await hass.async_add_executor_job(
+            coordinator.database.persisted_daily_with_checkpoints_readonly, selected.isoformat())
         if record is None:
             connection.send_error(msg["id"], "not_found", "No persisted electrical daily record exists for this date")
             return
@@ -1287,6 +1288,8 @@ async def ws_persisted_daily_allocation_export(hass, connection, msg):
         equipment = [{**item, "energy_entity": mapped.get(item["equipment_id"])} for item in _equipment(coordinator)]
         result = daily_allocation_diagnostic(record, equipment, coordinator.timezone,
             _representative_temperature_source_ids(coordinator), _response_temperature_coverage_minimum(coordinator))
+        result["persisted_checkpoints"] = checkpoint_diagnostic(record, equipment, checkpoints, coordinator.timezone,
+            int(coordinator.config.get(CONF_CYCLE_HOURS, 6)))
         content = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if len(content.encode("utf-8")) > 2_000_000:
             raise ValueError("Diagnostic output exceeds size limit")
