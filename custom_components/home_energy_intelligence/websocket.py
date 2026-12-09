@@ -34,6 +34,7 @@ from .checkpoint_replay import build_checkpoint_recorder_replay
 from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics
 from .evidence_export import build_evidence_export, build_increment_trace_export
+from .live_mode_evidence import build_live_mode_evidence
 from .monthly import (
     build_rolling_month_report,
     monthly_metric_catalog,
@@ -72,6 +73,7 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_ecodan_evidence_export)
     websocket_api.async_register_command(hass, ws_persisted_daily_allocation_export)
     websocket_api.async_register_command(hass, ws_checkpoint_recorder_replay)
+    websocket_api.async_register_command(hass, ws_live_mode_evidence)
     websocket_api.async_register_command(hass, ws_ecodan_increment_trace_export)
     websocket_api.async_register_command(hass, ws_electricity_recovery_start)
     websocket_api.async_register_command(hass, ws_electricity_recovery_status)
@@ -1263,6 +1265,45 @@ async def _start_temperature_backfill(hass, connection, msg, *, dry_run: bool):
         connection.send_error(msg["id"], "invalid_range", str(error))
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/live_mode_evidence",
+    vol.Required("equipment_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_live_mode_evidence(hass, connection, msg):
+    """Export one live HA mode snapshot, without storing or reclassifying energy."""
+    from homeassistant.helpers import entity_registry
+
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    matches = [item for item in equipment_from_config(coordinator.config)
+               if item.enabled and item.kind == "heat_pump"
+               and item.equipment_id == msg["equipment_id"] and item.state_entity]
+    if len(matches) != 1:
+        connection.send_error(msg["id"], "invalid_equipment", "Select a configured enabled heat pump with an operating state")
+        return
+    item = matches[0]
+    registry_entry = entity_registry.async_get(hass).async_get(item.state_entity)
+    config_entry = (hass.config_entries.async_get_entry(registry_entry.config_entry_id)
+                    if registry_entry and registry_entry.config_entry_id else None)
+    captured_at = datetime.now(UTC)
+    result = build_live_mode_evidence(
+        equipment_id=item.equipment_id, entity_id=item.state_entity,
+        state=hass.states.get(item.state_entity), mapping=item.state_map,
+        state_attribute=item.state_attribute,
+        owner_domain=config_entry.domain if config_entry else None,
+        registry_linked=config_entry is not None, now=captured_at)
+    content = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if len(content.encode("utf-8")) > 100_000:
+        connection.send_error(msg["id"], "size_limit", "Live diagnostic exceeds size limit")
+        return
+    filename = f"hei-live-mode-evidence-{captured_at.strftime('%Y%m%dT%H%M%SZ')}.json"
+    connection.send_result(msg["id"], {"filename": filename, "json": content})
 
 
 @websocket_api.websocket_command({

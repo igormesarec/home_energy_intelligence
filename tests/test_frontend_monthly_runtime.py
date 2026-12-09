@@ -794,3 +794,19 @@ def test_checkpoint_replay_download_uses_selected_date_and_utc_start():
     assert result["request"]["checkpoint_start_utc"] == "2026-11-13T17:00:00Z"
     assert result["request"]["type"] == "home_energy_intelligence/checkpoint_recorder_replay"
     assert result["status"]["state"] == "success"
+
+
+def test_live_mode_evidence_download_and_error():
+    result = json.loads(run_panel(r"""
+(async()=>{panel.equipment=[{equipment_id:'hp',display_name:'HP',kind:'heat_pump',enabled:true}];
+panel.shadowRoot={querySelector:s=>s==='.live-mode-equipment'?{value:'hp'}:null};panel.render=()=>{};
+let clicked=false,request;global.document={createElement:()=>({click:()=>{clicked=true}})};
+global.URL={createObjectURL:()=>'',revokeObjectURL:()=>{}};
+panel._hass={callWS:async msg=>(request=msg,{json:'{}',filename:'evidence.json'})};
+await panel.downloadLiveModeEvidence();const success=panel.liveModeStatus.state;
+panel._hass.callWS=async()=>{throw {code:'unauthorized',message:'Admin required'}};
+await panel.downloadLiveModeEvidence();process.stdout.write(JSON.stringify({request,success,clicked,error:panel.liveModeExportControls()}));})();
+""", {}))
+    assert result['request'] == {'type': 'home_energy_intelligence/live_mode_evidence', 'equipment_id': 'hp'}
+    assert result['success'] == 'success' and result['clicked']
+    assert 'unauthorized' in result['error'] and 'Admin required' in result['error']
