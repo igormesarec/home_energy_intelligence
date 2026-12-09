@@ -241,6 +241,7 @@ def _v02_daily_curves(records, equipment, outdoor_source_id, floor_area_m2):
                         and not float(categories.get("unknown") or 0)
                         and abs(float(allocation.get("residual_kwh") or 0)) < 0.000001)
             if item.get("kind") == "heat_pump":
+                resolved = resolved and not float(item.get("known_assumed_heating_kwh") or 0)
                 value = sum(float(item.get(key) or 0) for key in (
                     "known_confirmed_heating_kwh", "known_assumed_heating_kwh",
                 ))
@@ -282,7 +283,7 @@ def _v02_daily_curves(records, equipment, outdoor_source_id, floor_area_m2):
         coverage = record.get("period_coverage") or record.get("interval_coverage") or {}
         dates = coverage.get("date_coverage") or {}
         cutoff_complete = finalized or bool(dates.get("complete_through_available_cutoff", coverage.get("complete", False)))
-        complete = finalized and bool(devices) and all(bool(item.get("classification_complete")) for item in devices) and len(heating_values) == len(devices) and not float(energy.get("unknown_kwh") or 0)
+        complete = finalized and bool(energy.get("completeness", {}).get("space_heating")) and bool(devices) and all(bool(item.get("classification_complete")) for item in devices) and len(heating_values) == len(devices) and not float(energy.get("unknown_kwh") or 0)
         cooling_complete = finalized and bool(cooling_units) and all(bool(item.get("classification_complete")) for item in cooling_units) and len(cooling_values) == len(cooling_units)
         points.append({
             "local_date": record.get("local_date"),
@@ -427,7 +428,8 @@ async def ws_v02_report(hass, connection, msg):
     def category_report(category):
         eligible = [point for point in thermal_points
                     if point.get(f"{category}_thermal_delta_kwh") is not None
-                    and point.get(f"{category}_electricity_kwh") is not None]
+                    and point.get(f"{category}_electricity_kwh") is not None
+                    and point.get(f"{category}_quality") == "measured_exact_interval"]
         thermal_values = [point[f"{category}_thermal_delta_kwh"] for point in eligible]
         electricity_values = [point[f"{category}_electricity_kwh"] for point in eligible]
         return {"thermal_kwh": sum(thermal_values),

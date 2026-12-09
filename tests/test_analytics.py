@@ -194,7 +194,8 @@ def test_current_cutoff_preserves_uncertain_selected_heating_as_provisional_tota
     )
     combined.update(partial=True, finalized=False)
     energy = canonical_energy(combined, [EQUIPMENT[0]])
-    assert energy["space_heating_kwh"] == 3.0
+    assert energy["space_heating_kwh"] is None
+    assert energy["operational_space_heating_kwh"] == 3.0
     assert energy["known_space_heating_kwh"] == 3.0
     assert energy["quality"] == "uncertain"
     assert energy["complete_through_cutoff"] is True

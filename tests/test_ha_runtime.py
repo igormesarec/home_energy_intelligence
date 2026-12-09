@@ -1132,3 +1132,21 @@ async def test_temperature_repair_query_and_memory_bounds_scale_by_day(
     assert coordinator.reader.async_history.await_count == day_count
     assert coordinator.reader.async_statistics.await_count == 0
     assert peak < 64 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_automatic_hourly_catchup_preserves_existing_historical_rows():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from custom_components.home_energy_intelligence.coordinator import HomeEnergyCoordinator
+
+    async def executor(fn, *args):
+        return fn(*args)
+
+    database = SimpleNamespace(hourly_needs_reprocess=Mock(return_value=True), hourly_exists=Mock(return_value=True))
+    coordinator = SimpleNamespace(timezone="UTC", hass=SimpleNamespace(async_add_executor_job=executor),
+                                  database=database, async_process_hour=AsyncMock())
+    assert await HomeEnergyCoordinator.async_refresh_hourly(coordinator, datetime(2026, 11, 14, tzinfo=UTC)) == 0
+    coordinator.async_process_hour.assert_not_awaited()
+    assert database.hourly_exists.call_count == 24

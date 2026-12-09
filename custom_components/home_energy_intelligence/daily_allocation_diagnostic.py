@@ -53,13 +53,13 @@ def daily_allocation_diagnostic(record, equipment, timezone, temperature_ids=(),
                  "canonical_quality_eligible": stored_quality not in {"missing", "poor", "missing_counter", "unreconciled"}}
         canonical = canonical_parts.get(equipment_id) or {}
         details = {key: allocation.get(key) for key in (
-            "meter_kwh", "residual_kwh", "uncertain_residual_kwh", "reported_assumed_heating_kwh",
+            "meter_kwh", "residual_kwh", "raw_residual_before_reconciliation_kwh", "uncertain_residual_kwh", "reported_assumed_heating_kwh",
             "heating_assumed_unknown_mode_kwh", "heating_assumed_residual_kwh",
             "raw_unassigned_before_fallback_kwh", "remaining_unassigned_after_fallback_kwh",
             "positive_reconciliation_residual_kwh", "signed_overallocation_or_reconciliation_error_kwh",
             "covered_seconds", "period_seconds", "expected_seconds", "quality",
             "classification_source", "authoritative_counter_source", "checkpoint_intervals",
-            "assumed_heating_reporting", "reset_count", "rejected_count")}
+            "assumed_heating_reporting", "assumed_mode_reasons_kwh", "reset_count", "rejected_count")}
         details["raw_categories_kwh"] = category
         raw_values = [_number(value) for value in category.values()]
         details["meter_minus_raw_categories_kwh"] = (meter - sum(raw_values)
@@ -79,6 +79,15 @@ def daily_allocation_diagnostic(record, equipment, timezone, temperature_ids=(),
         if "heat_pump" in kinds and not any(item.get("enabled", True) and item.get("kind") == "heat_pump" for item in rows):
             failures.append({"equipment_id": None, "failed_gates": ["no_enabled_heat_pump"]})
         return failures
+    heating_failures = failure_reasons({"heat_pump", "air_conditioner"})
+    for item in rows:
+        known = item.get("canonical_known") or {}
+        if item.get("enabled", True) and item.get("kind") == "heat_pump" and (_number(known.get("known_assumed_heating_kwh")) or 0) > 0:
+            heating_failures.append({"equipment_id": item["equipment_id"], "failed_gates": ["assumed_heating_not_canonical"]})
+    dhw_failures = failure_reasons({"heat_pump"})
+    for item in heating_failures:
+        if "assumed_heating_not_canonical" in item["failed_gates"]:
+            dhw_failures.append({"equipment_id": item["equipment_id"], "failed_gates": ["assumed_mode_could_include_dhw"]})
     # Sum only canonical known components; never add raw residual or unknown again.
     def component_sum(keys, kind=None):
         parts = [item for item in rows if item.get("enabled", True) and (kind is None or item.get("kind") == kind)]
@@ -102,8 +111,8 @@ def daily_allocation_diagnostic(record, equipment, timezone, temperature_ids=(),
                 "incompleteness_reasons": energy.get("incompleteness_reasons")},
             "history_subtotal_reconciliation": {"heating": comparison("known_space_heating_kwh", calculated_heating),
                                                 "dhw": comparison("known_dhw_kwh", calculated_dhw)},
-            "equipment": rows, "canonical_heating_unavailable_reasons": failure_reasons({"heat_pump", "air_conditioner"}) if energy.get("space_heating_kwh") is None else [],
-            "canonical_dhw_unavailable_reasons": failure_reasons({"heat_pump"}) if energy.get("dhw_kwh") is None else [],
+            "equipment": rows, "canonical_heating_unavailable_reasons": heating_failures if energy.get("space_heating_kwh") is None else [],
+            "canonical_dhw_unavailable_reasons": dhw_failures if energy.get("dhw_kwh") is None else [],
             "notes": ["Known subtotals are the canonical History values; assumed and residual evidence can overlap and must not be added twice.",
                       "A stored partial quality can make daily quality partial while the separate canonical equipment quality gate remains eligible."]}
 

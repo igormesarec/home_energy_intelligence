@@ -246,7 +246,7 @@ def thermal_performance_points(
             )
             point[f"{category}_quality"] = (
                 (point.get("heating_match_quality") if category == "heating"
-                 else "measured_exact_interval")
+                 else ("provisional_assumed_heating" if match.get("assumed_heating_electricity_kwh") else "measured_exact_interval"))
                 if point[f"{category}_cop"] is not None else "unavailable"
             )
         points.append(point)
