@@ -68,13 +68,13 @@ The Ecodan audit reports a 6h36m26s Sept 18 observation gap and no fresh selecte
 
 ## October: four priority Ecodan days
 
-These are persisted **provisional** recovery records from the supplied export, not verified canonical totals. Heating/DHW values below are raw stored categories; power-estimated categories are shown separately and are not silently promoted. All four records have zero stored reconciliation residual; zero residual does not prove complete classification. The source mappings were unverified in this export.
+These are persisted **provisional** recovery records from the supplied export, not verified canonical totals. Heating/DHW values below are raw stored categories; power-estimated categories are shown separately and are not silently promoted. All four records have zero stored reconciliation residual; zero residual does not prove complete classification. A dash means the category is absent from the source record, not a proven zero. The source mappings were unverified in this export.
 
 | Local date | Meter kWh | Confirmed heat | Assumed heat | DHW | Unknown | Additional power-estimated heat / assumed / DHW / idle | Meter / classification coverage | Evidence and action |
 |---|---:|---:|---:|---:|---:|---|---|---|
-| 2026-10-22 | 12.232 | 0.000 | 0.000 | 0.000 | 7.798 | 1.215/1.036/2.137/0.046 | 100.000% / 33.333% | unknown_mode 1.627 kWh, unsupported_transition 6.171 kWh; verify mapping and exact counter/mode intervals before any proposal |
+| 2026-10-22 | 12.232 | — | — | — | 7.798 | 1.215/1.036/2.137/0.046 | 100.000% / 33.333% | unknown_mode 1.627 kWh, unsupported_transition 6.171 kWh; verify mapping and exact counter/mode intervals before any proposal |
 | 2026-10-26 | 35.448 | 9.299 | 18.677 | 2.769 | 4.552 | 0.073/0.038/0.014/0.001 | 99.931% / 79.169% | unknown_mode 4.055 kWh, unsupported_transition 0.497 kWh; verify mapping and exact counter/mode intervals before any proposal |
-| 2026-10-27 | 28.171 | 3.620 | 9.227 | 3.644 | 11.647 | 0.017/0.001/0.016/0.000 | 99.931% / 53.542% | unknown_mode 11.388 kWh, unsupported_transition 0.259 kWh; verify mapping and exact counter/mode intervals before any proposal |
+| 2026-10-27 | 28.171 | 3.620 | 9.227 | 3.644 | 11.647 | 0.017/0.001/0.016/— | 99.931% / 53.542% | unknown_mode 11.388 kWh, unsupported_transition 0.259 kWh; verify mapping and exact counter/mode intervals before any proposal |
 | 2026-10-29 | 14.024 | 2.203 | 1.062 | 3.388 | 7.270 | 0.024/0.007/0.018/0.000 | 99.932% / 41.116% | unknown_mode 7.175 kWh, unsupported_transition 0.094 kWh; verify mapping and exact counter/mode intervals before any proposal |
 
 The 22nd uses hourly Recorder statistics, with unsupported transitions dominating its unknown electricity; the 26th, 27th and 29th use Recorder states and each has an approximately one-minute missing end boundary. Across these four days, the supplied strict trace reports **89.87453 kWh meter** and **31.26605 kWh unknown**, of which **7.02061 kWh** is unsupported transitions. The 60-minute expiry is a diagnostic rule, not evidence that the physical state changed. The power-pattern classifier was NOT VALIDATED; it cannot establish a recoverable heating/DHW split. No category is resolved by this audit.
