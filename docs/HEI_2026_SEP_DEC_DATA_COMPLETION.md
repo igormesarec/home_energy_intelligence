@@ -1,45 +1,70 @@
-# HEI September–December 2026 data completion: evidence audit
+# HEI September–December 2026 data completion: updated evidence audit
 
-Audit date: 2026-12-10. Scope: read-only analysis of supplied Home Assistant diagnostic exports, independent Chronograf evidence and monthly CSV snapshots. **The live HEI database was not available. This is not a full acceptance or a recovery operation.** PR #47 is present in main; post-deployment December behavior has not been verified.
+Audit updated 2026-12-10 using four HEI exports supplied by the administrator. The three daily files contain **91 unique dates** (30 September, 31 October, 30 November); the 13-row monthly CSV contains all three months. File modification times are approximately 19:20–19:25 local. Figures describe these exports, not a direct read of the live database, source counters or the state at a later time.
 
-## Executive summary and decision
+## Executive summary and completeness matrix
 
-**NO-GO for declaring September–November complete.** The supplied evidence supports specific measured/provisional values, but does not establish a complete, current per-day inventory for every source. A source not present in the exports is **NOT VERIFIED (NV)**, not necessarily absent or zero. The first deliverable is this report; no data-recovery write, backfill, recalculation or broad implementation was performed.
+**NO-GO for declaring all data complete.** The daily and monthly site-meter values reconcile arithmetically for available days, but October has 26 daily site-meter gaps, September has no complete daily HVAC classifications, and November has four sub-threshold allocation days plus unexplained differences between monthly and daily category subtotals. A CSV row or `complete=True` is not alone proof of verified underlying measurements. `quality=partial`, assumed values and recovered evidence remain distinct from verified operation.
 
-| Month | Verified complete days across all sources | Measured partial | Recovered provisional | Missing/conflicting days | Recoverable coverage |
-|---|---|---|---|---|---|
-| September | NV; no complete daily inventory | At least four independently analysed Ecodan source-days in the September audit; this is not an exhaustive count | Monthly export has non-additive Ecodan and AC references; per-day inventory NV | Sept 18 gap; displayed timestamp collisions on Sept 1, 2, 5 and 25 require native-source verification; other days NV | NV; obtain exact accepted source intervals and mapping/commissioning evidence |
-| October | NV; no complete daily inventory | Supplied Ecodan recovery export records 31 partial-quality source-days | 31 Ecodan source-day records in one export; all provisional, not 31 verified daily totals | Full inventory NV; selected days and end-boundary gaps below | NV without interval-level overlap and mapping evidence |
-| November | NV; no complete daily inventory | Nov 13 persisted daily allocation is partial for Ecodan classification | November recovery inventory NV | Nov 13 mode/power limitations; other dates NV | NV without current source-day and exact interval evidence |
-| December onward | NV | NV | NV | Deployment time and post-deployment completed records unavailable | Validate actual completed days after deployment |
+| Month | Dates / site-meter values available H/P/I/E | Daily `complete=True` | Daily quality good / partial | Daily known heating / DHW values | Recovered evidence and remaining status |
+|---|---|---:|---:|---:|---|
+| September | 30 / 30 each | 0/30 | 0 / 30 | 30 / 0 | All daily HVAC classifications partial; monthly reference evidence overlaps existing source-days and is non-additive. Mode mapping and commissioning need confirmation. |
+| October | 31 / 5 each | 4/31 | 0 / 31 | 5 / 5 | 26 site-meter days blank in the daily CSV; monthly export also has provisional source evidence. Oct 28 has incomplete allocation coverage. |
+| November | 30 / 30 each | 26/30 | 1 / 29 | 30 / 30 | Nov 10–13 allocation coverage below 99.999%; final manual thermal snapshot present. `complete=True` on some rows coexists with `quality=partial` and is not a verified classification guarantee. |
+| December onward | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | PR #47 is merged, but deployment time and first completed post-deployment-day evidence were not supplied. |
 
-Counts above describe different evidence populations and can overlap. They are **not** additive and are not counts of days missing from the live database. Every result remains subject to source identity, temporal alignment and commissioning validity.
+H/P/I/E = household, PV production, grid import and export. Categories are overlapping dimensions, not mutually exclusive day counts. Daily CSV rows do not include individual equipment meter totals, commissioning dates, mapping-effective periods or full interval provenance. `NOT VERIFIED` means evidence was not supplied, not that a value is zero or absent from HA.
 
-## Evidence and provenance
+## Reconciliation of daily and monthly exports
 
-- `hei_september_ecodan_meter_mode_acceptance.md`: independently analysed cumulative meter and selected-mode export. Explicitly states that its September calculations were not live PR #16 coordinator execution.
-- `hei_PR16_real_AC_DHW_acceptance_2026-11-02.zip`: original three AC cumulative-meter/selected-mode exports, October 9 operation evidence and independent audit. CSV timestamps may be rounded to milliseconds; apparent collisions must not be presented as native nanosecond conflicts.
-- `hei-ecodan-evidence-2026-10-01-2026-10-31.json`: 31 persisted recovered Ecodan source-day payloads from one diagnostic export. Each has `verification_status=provisional`, `quality=partial`, and unverified historical mapping in that export. Values can overlap authoritative source-days.
-- `hei-ecodan-increment-trace.json`: independent bounded historical preview for Oct 22, 26, 27 and 29; it is not the final authoritative daily ledger. `hei-ecodan-increment-trace (2).json` contains the separate Nov 13 strict reconstruction.
-- `hei-daily-allocation-2026-11-13 (2).json` and four successful `hei-checkpoint-replay-2026-11-13` files: persisted daily data and reconstructed checkpoint evidence. The earlier failed replay file is not evidence of zero consumption.
-- `whole-house-monthly-energy.csv` and `(1).csv`: snapshots dated Nov 8; November is partial and its monthly thermal snapshot is marked missing **in those files only**. They cannot establish final November status.
-- `HEI_phase2_Codex_implementation_prompt.md`: historical audit reference describes Oct Ecodan 320.864 kWh non-overlap provisional plus 97.657 kWh overlapping reference, not a 320.864 kWh full-month total. Mapping changes since the exports are NV.
-- A live-mode diagnostic links the configured mode entity to config-entry domain `melcloud_home`; that registry domain does not by itself prove device heartbeat or identify a built-in versus overridden integration.
+For each source below, the sum of nonblank daily values equals the monthly field to floating-point tolerance. **October is a five-day subtotal, not a full-month site-meter total.**
 
-No supplied evidence proves the currently saved commissioning dates or effective-dated source mappings. Never infer a commissioning date from a first reading. Validate them against the actual HA configuration before considering any source-day eligible.
+| Month | Daily value days | Household kWh | PV kWh | Import kWh | Export kWh | Monthly CSV quality |
+|---|---:|---:|---:|---:|---:|---|
+| 2026-09 | 30/30/30/30 | 885.799 | 1268.648 | 513.940 | 896.789 | partial |
+| 2026-10 | 5/5/5/5 | 213.400 | 131.640 | 144.370 | 62.610 | partial |
+| 2026-11 | 30/30/30/30 | 1563.906 | 293.248 | 1356.359 | 85.701 | partial |
+
+In October, Oct 1–26 have blank site-meter values in the daily export. The monthly file separately reports non-overlapping provisional recovered PV **774.900 kWh**, import **579.897 kWh** and export **490.465 kWh** for 26 source-days, plus five overlapping reference source-days. These are separate evidence populations; do not add overlapping references to daily values, or assume the reported source-day coverage is a complete monthly balance. The recovered PV evidence reports about 43.0% of its expected elapsed time; recoverable coverage beyond documented intervals is unknown.
+
+### Heating and DHW comparison
+
+| Month | Sum of available daily `known_space_heating` | Monthly heating field | Sum of available daily `known_dhw` | Monthly DHW field | Interpretation |
+|---|---:|---:|---:|---:|---|
+| 2026-09 | 197.767433 | 197.767433 | Unavailable (0/30) | 0.000000 | Monthly heating equals known daily subtotal and includes assumed heat; monthly DHW 0 is not a verified zero. |
+| 2026-10 | 94.060806 | 94.060806 | 17.134070 (5/31) | 17.134070 | Both agree with five known daily values; the other 26 days are not represented. |
+| 2026-11 | 779.855694 | 780.166464 | 113.975813 (30/30) | 113.732263 | Monthly minus daily known: heating +0.310770 kWh; DHW -0.243550 kWh. Cause not proven by CSV alone. |
+
+The November monthly Ecodan meter field is **871.78074 kWh**, with **745.313748 kWh** labelled confirmed heating, **12.866563 kWh** assumed heating and **113.732263 kWh** DHW. The daily CSV does not export the Ecodan meter per device and blanks category fields for some incomplete days, so its visible category columns cannot be summed to verify those monthly categories. The daily known total and monthly field differences above require a read-only comparison of the exact source records and the daily-versus-monthly aggregation pipeline; no cause should be assumed.
+
+September's monthly `ecodan_dhw_electricity_kwh=0` and `confirmed_heating=0` are **not established measured zeros**: no daily DHW or confirmed Ecodan category is available, all 30 days are partial, and the same monthly export applies the full **186.1059 kWh** Ecodan meter as assumed heating. The reported **197.767433 kWh** whole-house heating subtotal includes that assumption and **11.661533 kWh** AC heating; it is not confirmed or verified space heating. The September daily `unknown_kwh` sum is 5.794021 kWh while the monthly remaining-unassigned field is 0; their populations and fallback semantics require source-level reconciliation, not subtraction or a fabricated repair.
+
+## November final snapshot and COP eligibility
+
+The new monthly CSV confirms a **final** snapshot with source `vendor_monthly_manual`. Its cutoff **2026-11-30 23:00 UTC** is December 1 00:00 in the configured local zone, and equals the exported energy end timestamp. It records **3,174 kWh heating thermal**, **377 kWh DHW thermal**, and their component sum **3,551 kWh**. Vendor electricity is 773 kWh heating and 129 kWh DHW; the separately reported vendor combined electricity is 903 kWh, one kWh above the category sum.
+
+| COP evidence | Heating | DHW | Combined | Status |
+|---|---:|---:|---:|---|
+| Vendor component ratios | 4.106 | 2.922 | 3.937 | Available from the final controller snapshot; not measured interval COP |
+| Provisional Shelly controller-proportion | 4.248 | 3.024 | 4.073 | Available, explicitly provisional |
+| Primary | Unavailable | Unavailable | Unavailable | `primary_cop_quality=unavailable`, `cutoff_match=False` |
+
+Matching displayed end timestamps are necessary but not sufficient. In `monthly.py`, `cutoff_match` additionally requires exact snapshot certainty, matching source/equipment and start, complete date coverage and **complete allocation coverage**. Daily allocation coverage on Nov 10–13 is **99.522404%, 99.986792%, 99.969535% and 99.996609%** respectively, so the complete-allocation requirement cannot be established from these daily exports. The CSV does not expose every gate input, so it cannot prove this is the only failed check. Separately, under PR #47, the exported **12.866563 kWh assumed heating** prevents an assumed-inclusive result from being promoted to Primary COP even if cutoff coverage were otherwise complete. The 99.999% completeness threshold is unchanged.
+
+The Nov 13 persisted export records Ecodan **20.56139 kWh**, stored confirmed heating **16.79652484 kWh**, stored DHW **3.76486516 kWh**, and **11.719789 seconds** of missing power coverage. The strict replay reports a different evidence classification for the same meter; it is not a replacement for the stored result. November daily known totals also include small signed reconciliation discrepancies; the largest visible magnitude is **−0.050525 kWh on Nov 24**. Treat that as a reported discrepancy to investigate, not an automatic correction.
 
 ## September: meter and mapping reconciliation
 
-The independent Ecodan export's endpoint difference is **186.10547 kWh**, versus **185.83626 kWh** in strict accepted within-day increments. The 0.26921 kWh difference is not a measured category to distribute; it reflects excluded cross-boundary/gap increments under that audit's rules. Selected climate `heat` is not actual compressor or DHW evidence. The Sept 18 meter history has a 6h36m26s gap; Sept 25 had no selected-mode observations in the supplied analysis.
+The supplied independent Ecodan audit reports endpoint delta **186.10547 kWh** and accepted strict within-day increments **185.83626 kWh**. The monthly HEI meter field is **186.10590 kWh**; its overlapping recovered reference is **186.10183 kWh** and cannot be added to it. Differences require matching exact intervals and data versions.
 
-| Independent AC source | Endpoint difference kWh | Accepted within-day kWh in CSV timestamp view | Caveat |
+| AC source | Exported endpoint delta kWh | Accepted within-day kWh in displayed CSV timestamps | Limitation |
 |---|---:|---:|---|
-| Aurora | 63.472184 | 63.447734 | Timestamp collisions Sept 1, 2, 25; negative readings; Sept 18 gap |
+| Aurora | 63.472184 | 63.447734 | Timestamp collisions Sept 1, 2 and 25; negative readings; Sept 18 gap |
 | Kitchen | 20.337834 | 20.329831 | Timestamp collision Sept 5; Sept 18 gap |
 | Living room | 25.387150 | 25.378419 | Negative reading; Sept 18 gap |
-| Combined | 109.197168 | 109.155984 | Endpoint and strict sums cover different intervals; not additive |
+| Total | 109.197168 | 109.155984 | Different interval populations; not additive |
 
-The Nov 8 monthly CSV lists September Ecodan overlapping reference **186.10183 kWh** and AC overlapping reference **109.184263 kWh**. These differ from the independent endpoint spans and are not replacement totals; compare exact source, boundaries, versions and exclusions before drawing conclusions. A source-day blocked by authoritative electricity is non-additive unless exact non-overlap is independently established.
+The Ecodan audit reports a 6h36m26s Sept 18 observation gap and no fresh selected-mode evidence on Sept 25. The current daily CSV reports a Sept 25 **12.07324 kWh** known heating subtotal and **2.740595 kWh** unknown, but it does not expose the equipment-level provenance necessary to compare that subtotal safely to the separate strict preview. Native timestamp evidence, mapping effective dates and the stored allocation/checkpoint payloads are required.
 
 ## October: four priority Ecodan days
 
@@ -56,125 +81,116 @@ The 22nd uses hourly Recorder statistics, with unsupported transitions dominatin
 
 Across the 31 exported October Ecodan records, meter subtotals sum to **418.52110 kWh**: compare the earlier 320.864 kWh non-overlap subtotal only after adding its separate 97.657 kWh overlapping reference. Those populations are distinct and are **not** additions to authoritative electricity. Only one exported source-day reports full meter duration; all 31 report partial classification quality. October 25 has a 90,000-second local day. Source-day checksums, current mapping dates, overlaps and newer database versions remain NV.
 
-## November: snapshot and independent replay
+The earlier 31-day Ecodan recovered-source export remains provisional and records unverified mapping in that export. Its source-day total is **418.52110 kWh**; the current monthly report splits this evidence into **320.86376 kWh non-overlap provisional** and **97.65734 kWh overlapping reference**. They are separate source-day populations, not additions to authoritative electricity. Current effective mapping and interval overlap must be verified before remediation.
 
-The Nov 8 CSV shows `snapshot_status=missing` and blank electricity values for November; it predates the end of the month. That is not proof that final November data or snapshots are missing now. The earlier displayed values described by the user likewise cannot be reconciled to all current daily rows without a fresh export.
+## Daily reconciliation matrix
 
-The persisted Nov 13 export records household **40.177 kWh**, Ecodan **20.56139 kWh**, stored confirmed heating **16.79652484 kWh**, and stored DHW **3.76486516 kWh**. Its four Ecodan checkpoints cover 86,388.280211 of 86,400 seconds. Two unavailable-power intervals account for 11.719789 seconds; the 99.999% canonical gate fails. Three AC meter values are 0.120447, 0.078304 and 0.066412 kWh; Aurora has a 0.000211 kWh stored residual. These are stored evidence, not newly recalculated classifications.
+The following 91 rows are the daily CSV values, not the contents of the underlying individual source records. `—` means blank/unavailable in the export, not zero. Site-meter values are kWh. `heat` and `DHW` are **known subtotals**, which may be partial or assumed; they are not canonical totals. `complete` and `quality` reproduce the CSV independently. Allocation coverage is aggregate across configured equipment and does not prove each individual mode was fresh. Source-day recovery evidence is separate.
 
-The independent strict replay of that day retains the same Ecodan meter but reports confirmed heating **4.38519**, assumed heating **3.05909**, DHW **3.74803** and unknown **9.36908 kWh**, with 48.542% strict classification coverage. It uses different rules/evidence and must not overwrite the persisted split. Recorder boundary-state reconstruction and state-change semantics limit freshness claims. Final Nov Vendor, Provisional Shelly and Primary COP are **NOT VERIFIED**; no matched full-month current snapshot and evidence bundle was supplied. The old CSV's empty COP fields are not proof that no later snapshot exists.
-
-## Daily source availability matrix
-
-`NV` = NOT VERIFIED from supplied material, not measured zero or a proven missing database row. `RP` = recovered provisional source-day, **not** a verified or additive daily total. `MP` = independently observed partial evidence. `ME` = meter reported available by the Nov 13 export; source and full independent validation remain outstanding. AC ordering is Aurora / Kitchen / Living room. October Ecodan coverage is meter/classification percent over the actual local-day duration; exact power coverage is NV. Category values are in kWh. A dash means not established, not zero.
-
-| Local date | Household / PV / import / export | Ecodan meter status and kWh | Ecodan heat confirmed / assumed / DHW / unknown | Meter / classification coverage | AC A / K / L | Thermal output / COP |
-|---|---|---|---|---|---|---|
-| 2026-09-01 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-02 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-03 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-04 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-05 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-06 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-07 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-08 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-09 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-10 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-11 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-12 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-13 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-14 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-15 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-16 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-17 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-18 | NV / NV / NV / NV | MP 5.04134† | – / 2.82081† / – / 2.22053† | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-19 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-20 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-21 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-22 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-23 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-24 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-25 | NV / NV / NV / NV | MP 12.04398† | – / 0.00000† / – / 12.04398† | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-26 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-27 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-28 | NV / NV / NV / NV | MP 6.78593† | – / 3.67844† / – / 3.10749† | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-29 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-09-30 | NV / NV / NV / NV | MP 8.51290† | – / 2.67651† / – / 5.83639† | NV / NV | NV / NV / NV | NV / NV |
-| 2026-10-01 | NV / NV / NV / NV | RP 9.413 | – / 4.139 / – / 5.274 | 99.93% / 35.21% | NV / NV / NV | NV / NV |
-| 2026-10-02 | NV / NV / NV / NV | RP 7.284 | – / 7.018 / – / 0.266 | 93.90% / 63.68% | NV / NV / NV | NV / NV |
-| 2026-10-03 | NV / NV / NV / NV | RP 12.462 | – / 4.695 / – / 7.767 | 99.93% / 52.85% | NV / NV / NV | NV / NV |
-| 2026-10-04 | NV / NV / NV / NV | RP 6.877 | – / 3.588 / – / 3.289 | 99.93% / 39.80% | NV / NV / NV | NV / NV |
-| 2026-10-05 | NV / NV / NV / NV | RP 12.775 | – / 6.714 / – / 6.061 | 99.93% / 44.39% | NV / NV / NV | NV / NV |
-| 2026-10-06 | NV / NV / NV / NV | RP 9.241 | – / 2.580 / – / 6.661 | 99.93% / 27.85% | NV / NV / NV | NV / NV |
-| 2026-10-07 | NV / NV / NV / NV | RP 9.496 | – / 4.037 / – / 5.458 | 99.93% / 30.83% | NV / NV / NV | NV / NV |
-| 2026-10-08 | NV / NV / NV / NV | RP 5.742 | – / 0.901 / 0.996 / 3.784 | 99.93% / 33.75% | NV / NV / NV | NV / NV |
-| 2026-10-09 | NV / NV / NV / NV | RP 7.047 | – / 2.662 / 2.962 / 1.324 | 99.93% / 56.52% | NV / NV / NV | NV / NV |
-| 2026-10-10 | NV / NV / NV / NV | RP 9.450 | – / 4.364 / 3.324 / 1.618 | 99.93% / 64.44% | NV / NV / NV | NV / NV |
-| 2026-10-11 | NV / NV / NV / NV | RP 8.330 | – / 1.086 / 5.651 / 1.430 | 99.93% / 54.17% | NV / NV / NV | NV / NV |
-| 2026-10-12 | NV / NV / NV / NV | RP 12.025 | – / 4.097 / 4.088 / 3.720 | 99.93% / 57.29% | NV / NV / NV | NV / NV |
-| 2026-10-13 | NV / NV / NV / NV | RP 13.798 | – / 5.647 / 5.206 / 2.836 | 99.93% / 64.24% | NV / NV / NV | NV / NV |
-| 2026-10-14 | NV / NV / NV / NV | RP 11.578 | – / 5.464 / 2.904 / 3.116 | 99.93% / 58.06% | NV / NV / NV | NV / NV |
-| 2026-10-15 | NV / NV / NV / NV | RP 14.478 | – / 3.521 / 3.953 / 6.916 | 99.80% / 42.30% | NV / NV / NV | NV / NV |
-| 2026-10-16 | NV / NV / NV / NV | RP 12.365 | – / 4.399 / 4.311 / 3.543 | 99.93% / 56.60% | NV / NV / NV | NV / NV |
-| 2026-10-17 | NV / NV / NV / NV | RP 12.212 | – / 3.408 / 4.053 / 4.651 | 99.93% / 43.47% | NV / NV / NV | NV / NV |
-| 2026-10-18 | NV / NV / NV / NV | RP 15.335 | 1.413 / 6.877 / 3.842 / 3.031 | 99.93% / 78.90% | NV / NV / NV | NV / NV |
-| 2026-10-19 | NV / NV / NV / NV | RP 12.521 | 3.719 / 0.824 / 4.008 / 3.885 | 99.93% / 55.21% | NV / NV / NV | NV / NV |
-| 2026-10-20 | NV / NV / NV / NV | RP 9.331 | 2.305 / 1.135 / 2.824 / 2.951 | 99.93% / 51.99% | NV / NV / NV | NV / NV |
-| 2026-10-21 | NV / NV / NV / NV | RP 10.092 | 2.646 / 0.513 / 3.169 / 3.625 | 99.93% / 48.13% | NV / NV / NV | NV / NV |
-| 2026-10-22 | NV / NV / NV / NV | RP 12.232 | – / – / – / 7.798 | 100.00% / 33.33% | NV / NV / NV | NV / NV |
-| 2026-10-23 | NV / NV / NV / NV | RP 15.877 | 3.404 / 1.904 / 4.504 / 5.995 | 99.93% / 42.85% | NV / NV / NV | NV / NV |
-| 2026-10-24 | NV / NV / NV / NV | RP 15.263 | 2.970 / 5.524 / 3.279 / 3.416 | 99.93% / 72.43% | NV / NV / NV | NV / NV |
-| 2026-10-25 | NV / NV / NV / NV | RP 20.193 | 3.480 / 5.836 / 4.371 / 6.464 | 99.93% / 58.20% | NV / NV / NV | NV / NV |
-| 2026-10-26 | NV / NV / NV / NV | RP 35.448 | 9.299 / 18.677 / 2.769 / 4.552 | 99.93% / 79.17% | NV / NV / NV | NV / NV |
-| 2026-10-27 | NV / NV / NV / NV | RP 28.171 | 3.620 / 9.227 / 3.644 / 11.647 | 99.93% / 53.54% | NV / NV / NV | NV / NV |
-| 2026-10-28 | NV / NV / NV / NV | RP 21.026 | 3.383 / 10.215 / 3.426 / 3.920 | 99.67% / 69.74% | NV / NV / NV | NV / NV |
-| 2026-10-29 | NV / NV / NV / NV | RP 14.024 | 2.203 / 1.062 / 3.388 / 7.270 | 99.93% / 41.12% | NV / NV / NV | NV / NV |
-| 2026-10-30 | NV / NV / NV / NV | RP 14.794 | 4.018 / 2.580 / 2.521 / 5.577 | 99.93% / 51.95% | NV / NV / NV | NV / NV |
-| 2026-10-31 | NV / NV / NV / NV | RP 19.642 | 3.824 / 4.619 / 3.996 / 7.136 | 99.93% / 57.78% | NV / NV / NV | NV / NV |
-| 2026-11-01 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-02 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-03 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-04 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-05 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-06 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-07 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-08 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-09 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-10 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-11 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-12 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-13 | ME / ME / ME / ME | MP 20.56139 | 16.79652 / – / 3.76487 / 0* | NV / 99.986435% | MP 0.078304 / MP 0.120447 / MP 0.066412 | NV / NV |
-| 2026-11-14 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-15 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-16 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-17 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-18 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-19 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-20 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-21 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-22 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-23 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-24 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-25 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-26 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-27 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-28 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-29 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
-| 2026-11-30 | NV / NV / NV / NV | NV | – / – / – / – | NV / NV | NV / NV / NV | NV / NV |
+| Date | Household | PV | Import | Export | Known heat | Known DHW | Allocation % | Complete | Quality |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 2026-09-01 | 34.450 | 48.080 | 21.460 | 35.090 | 5.822 | — | 54.528 | False | partial |
+| 2026-09-02 | 26.547 | 55.976 | 13.120 | 42.549 | 2.831 | — | 75.000 | False | partial |
+| 2026-09-03 | 30.293 | 56.304 | 17.110 | 43.121 | 3.091 | — | 75.000 | False | partial |
+| 2026-09-04 | 30.214 | 57.844 | 13.850 | 41.480 | 3.484 | — | 75.000 | False | partial |
+| 2026-09-05 | 29.406 | 43.156 | 14.379 | 28.129 | 3.764 | — | 74.984 | False | partial |
+| 2026-09-06 | 35.917 | 57.568 | 16.500 | 38.151 | 5.164 | — | 75.000 | False | partial |
+| 2026-09-07 | 34.855 | 56.624 | 20.430 | 42.199 | 8.512 | — | 75.000 | False | partial |
+| 2026-09-08 | 34.101 | 56.440 | 18.141 | 40.480 | 3.662 | — | 75.000 | False | partial |
+| 2026-09-09 | 30.656 | 41.836 | 17.010 | 28.190 | 3.116 | — | 75.000 | False | partial |
+| 2026-09-10 | 25.222 | 9.972 | 20.400 | 5.150 | 4.541 | — | 75.000 | False | partial |
+| 2026-09-11 | 24.940 | 18.100 | 17.760 | 10.920 | 5.829 | — | 75.000 | False | partial |
+| 2026-09-12 | 28.657 | 55.768 | 15.120 | 42.231 | 6.756 | — | 75.000 | False | partial |
+| 2026-09-13 | 29.199 | 45.380 | 12.529 | 28.710 | 6.068 | — | 75.000 | False | partial |
+| 2026-09-14 | 26.749 | 32.288 | 17.301 | 22.840 | 5.796 | — | 75.000 | False | partial |
+| 2026-09-15 | 25.519 | 55.380 | 14.649 | 44.510 | 3.550 | — | 75.000 | False | partial |
+| 2026-09-16 | 23.265 | 55.224 | 12.500 | 44.459 | 4.217 | — | 75.000 | False | partial |
+| 2026-09-17 | 24.896 | 12.576 | 17.861 | 5.541 | 3.910 | — | 74.858 | False | partial |
+| 2026-09-18 | 21.932 | 9.772 | 18.420 | 6.260 | 5.044 | — | 55.831 | False | partial |
+| 2026-09-19 | 30.284 | 31.724 | 18.439 | 19.879 | 6.705 | — | 75.000 | False | partial |
+| 2026-09-20 | 29.191 | 50.652 | 15.080 | 36.541 | 5.033 | — | 75.000 | False | partial |
+| 2026-09-21 | 22.943 | 30.392 | 12.891 | 20.340 | 4.778 | — | 75.000 | False | partial |
+| 2026-09-22 | 25.678 | 28.868 | 16.519 | 19.709 | 7.059 | — | 75.000 | False | partial |
+| 2026-09-23 | 36.568 | 51.828 | 22.431 | 37.691 | 14.768 | — | 75.000 | False | partial |
+| 2026-09-24 | 33.583 | 15.752 | 25.470 | 7.639 | 14.398 | — | 75.000 | False | partial |
+| 2026-09-25 | 34.898 | 52.128 | 21.250 | 38.480 | 12.073 | — | 75.000 | False | partial |
+| 2026-09-26 | 32.809 | 50.540 | 16.070 | 33.801 | 9.922 | — | 74.990 | False | partial |
+| 2026-09-27 | 36.133 | 49.732 | 18.770 | 32.369 | 9.646 | — | 75.000 | False | partial |
+| 2026-09-28 | 25.644 | 46.996 | 14.879 | 36.231 | 8.773 | — | 75.000 | False | partial |
+| 2026-09-29 | 28.102 | 47.692 | 15.550 | 35.140 | 9.165 | — | 75.000 | False | partial |
+| 2026-09-30 | 33.148 | 44.056 | 18.051 | 28.959 | 10.288 | — | 74.953 | False | partial |
+| 2026-10-01 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-02 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-03 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-04 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-05 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-06 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-07 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-08 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-09 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-10 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-11 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-12 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-13 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-14 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-15 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-16 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-17 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-18 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-19 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-20 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-21 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-22 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-23 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-24 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-25 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-26 | — | — | — | — | — | — | 0.000 | False | partial |
+| 2026-10-27 | 50.512 | 34.804 | 33.849 | 18.141 | 27.251 | 3.694 | 100.000 | True | partial |
+| 2026-10-28 | 45.023 | 28.472 | 28.871 | 12.320 | 20.334 | 3.440 | 99.940 | False | partial |
+| 2026-10-29 | 37.954 | 20.724 | 26.580 | 9.350 | 12.967 | 3.420 | 100.000 | True | partial |
+| 2026-10-30 | 35.748 | 17.408 | 26.410 | 8.070 | 14.876 | 2.543 | 100.000 | True | partial |
+| 2026-10-31 | 44.163 | 30.232 | 28.660 | 14.729 | 18.634 | 4.038 | 100.000 | True | partial |
+| 2026-11-01 | 36.162 | 11.004 | 28.869 | 3.711 | 20.503 | 1.339 | 100.000 | True | partial |
+| 2026-11-02 | 48.476 | 7.976 | 40.820 | 0.320 | 19.932 | 3.903 | 100.000 | True | partial |
+| 2026-11-03 | 42.030 | 6.028 | 36.111 | 0.109 | 20.603 | 3.252 | 100.000 | True | partial |
+| 2026-11-04 | 46.938 | 5.648 | 41.300 | 0.010 | 21.004 | 3.297 | 100.000 | True | partial |
+| 2026-11-05 | 42.734 | 7.736 | 35.809 | 0.811 | 20.836 | 3.821 | 100.000 | True | partial |
+| 2026-11-06 | 44.823 | 4.952 | 39.880 | 0.009 | 20.012 | 2.591 | 100.000 | True | partial |
+| 2026-11-07 | 50.535 | 15.024 | 39.091 | 3.580 | 23.405 | 3.318 | 100.000 | True | partial |
+| 2026-11-08 | 57.406 | 19.416 | 43.340 | 5.350 | 21.035 | 6.564 | 100.000 | True | partial |
+| 2026-11-09 | 42.234 | 26.244 | 30.170 | 14.180 | 24.137 | 2.467 | 100.000 | True | partial |
+| 2026-11-10 | 43.079 | 8.860 | 35.920 | 1.701 | 20.212 | 2.060 | 99.522 | False | partial |
+| 2026-11-11 | 37.871 | 3.532 | 34.349 | 0.010 | 17.075 | 2.490 | 99.987 | False | partial |
+| 2026-11-12 | 36.167 | 5.476 | 31.191 | 0.500 | 14.618 | 2.419 | 99.970 | False | partial |
+| 2026-11-13 | 40.177 | 3.488 | 36.769 | 0.080 | 16.797 | 3.765 | 99.997 | False | partial |
+| 2026-11-14 | 44.900 | 28.768 | 30.761 | 14.629 | 28.637 | 2.077 | 100.000 | True | good |
+| 2026-11-15 | 69.160 | 9.540 | 59.760 | 0.140 | 29.412 | 5.277 | 100.000 | True | partial |
+| 2026-11-16 | 49.338 | 9.508 | 42.110 | 2.280 | 24.604 | 3.849 | 100.000 | True | partial |
+| 2026-11-17 | 43.528 | 7.720 | 37.239 | 1.431 | 16.401 | 4.093 | 100.000 | True | partial |
+| 2026-11-18 | 36.595 | 16.864 | 26.300 | 6.569 | 13.717 | 2.437 | 100.000 | True | partial |
+| 2026-11-19 | 41.977 | 2.336 | 39.641 | 0.000 | 17.125 | 3.548 | 100.000 | True | partial |
+| 2026-11-20 | 42.357 | 11.088 | 33.769 | 2.500 | 18.537 | 3.871 | 100.000 | True | partial |
+| 2026-11-21 | 52.606 | 19.876 | 40.071 | 7.341 | 20.727 | 5.217 | 100.000 | True | partial |
+| 2026-11-22 | 59.789 | 4.680 | 55.129 | 0.020 | 26.096 | 4.384 | 100.000 | True | partial |
+| 2026-11-23 | 57.873 | 21.492 | 44.561 | 8.180 | 30.365 | 4.874 | 100.000 | True | partial |
+| 2026-11-24 | 63.019 | 24.060 | 48.199 | 9.240 | 36.160 | 4.915 | 100.000 | True | partial |
+| 2026-11-25 | 63.697 | 11.516 | 55.181 | 3.000 | 36.257 | 4.936 | 100.000 | True | partial |
+| 2026-11-26 | 69.758 | 0.008 | 69.750 | 0.000 | 40.739 | 3.051 | 100.000 | True | partial |
+| 2026-11-27 | 69.970 | 0.000 | 69.970 | 0.000 | 42.979 | 5.291 | 100.000 | True | partial |
+| 2026-11-28 | 76.620 | 0.000 | 76.620 | 0.000 | 44.479 | 4.721 | 100.000 | True | partial |
+| 2026-11-29 | 79.969 | 0.000 | 79.969 | 0.000 | 39.999 | 8.420 | 100.000 | True | partial |
+| 2026-11-30 | 74.118 | 0.408 | 73.710 | 0.000 | 53.453 | 1.732 | 100.000 | True | partial |
 
 
-* Nov 13 unknown = zero in the **persisted** allocation; the separate strict replay has 9.36908 kWh unknown. The two versions are not additive. † September values are independent strict within-day analysis, selected-mode assumed candidates, not current persisted records or verified actual operation. Power-estimate categories, idle and residual are preserved in the source export; absence from the compact matrix does not imply zero.
+## Missing evidence and prioritized plan
 
-## COP and thermal evidence
+1. **Read-only export of exact source records and configuration:** per-day and per-hour Ecodan and all three AC meter totals, categories, mode/power coverage, raw residuals, meter source and checkpoint/recovery checksums; selected equipment IDs, commissioning dates and effective-dated entity mappings. Include source identity and UTC start/end. The daily CSV alone cannot establish those facts. Capture all seven site/equipment sources, including overlaps and source versions.
+2. **Resolve November report discrepancy without changing data:** compare `combine_daily_records()` and monthly report inputs with the 91 exported rows, especially missing canonical values, known partial components, assumed heating, filtering, provenance and cutoffs. Explain the +0.310770 kWh heating and −0.243550 kWh DHW differences, and inspect Nov 24 reconciliation and Nov 10–13 coverage. Preserve the final vendor snapshot and all existing data.
+3. **Resolve October 22/26/27/29 and September gaps:** replay bounded original Recorder/Influx observations with actual source identities, validate original timestamps, power gaps, modes and reset handling; distinguish strict unassigned from assumed and avoid double counting overlap references. No power-pattern classification is validated.
+4. **Only after evidence review, propose remediation:** for any proposed historical write provide before/after source-day values, quality and provenance, exact non-overlap proof, backup, rollback and explicit administrator approval. Unsupported intervals remain unknown.
+5. **December:** verify actual deployment version/time and inspect the first fully completed days for confirmed versus assumed heat, preserved DHW, residual, canonical and Primary COP gates. No post-deployment live acceptance has been supplied.
+6. **Chart follow-up after this report is reviewed:** add solid validated points and hollow partial/assumed points with a validated-only regression. Do not mix recovered source-specific values into a whole-house total without source identity, completeness and non-overlap evidence.
 
-The Nov 8 CSV includes September controller heating **309 kWh thermal**, DHW **424 kWh thermal**, Vendor DHW COP **3.504**, and provisional Shelly DHW COP **3.634**. October lists controller heating **1,488 kWh thermal**, DHW **411 kWh thermal**, and Vendor DHW COP **2.936**. These are controller/monthly snapshot evidence, not matched daily thermal measurements. The CSV does not establish current Primary COP, full source-period matching or a complete daily thermal history. Do not infer AC thermal output or AC COP.
+Evidence files: `home-energy-intelligence (5).csv` (September), `(4).csv` (October), `(3).csv` (November), `home-energy-intelligence-monthly-2026-11 (8).csv`, the Ecodan October persisted-evidence and increment-trace exports, the November 13 daily/checkpoint exports, `hei_september_ecodan_meter_mode_acceptance.md`, and `hei_PR16_real_AC_DHW_acceptance_2026-11-02.zip`. The CSV exports do not include the full Home Assistant database or full selected configuration. All absent information is **NOT VERIFIED**.
 
-## Recovery plan, safeguards and acceptance
-
-1. **Read-only inventory first:** export current daily/hourly electricity and quality, all recovery evidence versions and exclusions, source identities/effective dates, commissioning dates and monthly thermal snapshots for each requested month. Include exact UTC interval coverage and 23/25-hour local-day boundaries. Record export timestamps and checksums; redact credentials and unrelated configuration. Capture December's first completed post-PR #47 days and deployment version/time.
-2. **Reconcile per source-day:** compare authoritative vs recovered source identity, meter boundaries, reset/rejected increments and actual interval overlap. Identify matching and conflicting evidence; keep unknown durations unknown. For Sept 18 inspect native timestamps and gaps. For Oct 22/26/27/29 inspect original mode observations, power support and missing counter boundaries. Do not replace missing mode with a presumed actual state.
-3. **Propose writes only where evidence permits:** present per-day before/after values and quality/provenance, explain precisely which intervals are non-overlapping, test idempotence and meter reconciliation, and obtain an administrator-approved backup and rollback plan before any write. Where evidence is missing or ambiguous, retain provisional/unknown data rather than fabricating a repair.
-4. **Validate reporting:** controller Vendor, controller-proportion Provisional Shelly and matched Primary COP remain separate. Only matched, eligible electricity/thermal intervals can support Primary COP; assumed heating is not silently promoted. Validate December confirmed, assumed, unknown and residual categories and the 99.999% gate on backed-up real HA data.
-5. **Chart follow-up after report review:** separately show backend-qualified validated points and eligible, clearly labelled partial/assumed points. Never mix recovered source-specific values into a whole-house total without identity, overlap and completeness evidence. Fit regression only to validated days.
-
-Acceptance requires a complete current per-day/source inventory, every exception explained against recorded evidence, no duplicated meter energy, explicit unavailable values, unchanged originals unless an approved reversible remediation is executed, correct COP evidence classes, passing tests and documented live verification. Current status: **NOT VERIFIED; no recovery write authorized or performed**.
+No recovery, history rewrite, database migration, COP weakening or production change was performed for this report.
