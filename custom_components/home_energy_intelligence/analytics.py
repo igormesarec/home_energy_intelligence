@@ -334,7 +334,12 @@ def canonical_energy(
     known_dhw_evidence = any(item.get("kind") == "heat_pump" and category_evidence(item, ("dhw",)) for item in breakdown)
     known_cooling_evidence = any(category_evidence(item, ("cooling", "cooling_selected", "cooling_estimated")) for item in breakdown)
     known_meter_evidence = any(item.get("available") for item in breakdown)
-    heating_complete = heat_pump_complete and ac_complete
+    operational_heating_complete = heat_pump_complete and ac_complete
+    # Assumed heat is operational evidence, not verified canonical heating.
+    heating_complete = operational_heating_complete and totals["assumed_heat_pump_heating_kwh"] == 0 and totals["unknown_kwh"] == 0
+    dhw_complete = (heat_pump_complete and totals["assumed_heat_pump_heating_kwh"] == 0
+                    and not any(float(item.get("unknown_kwh") or 0) for item in breakdown
+                                if item.get("kind") == "heat_pump"))
     cooling_complete = heat_pump_complete and ac_complete
     category_requirements = {
         "confirmed_heat_pump_heating_kwh": heat_pump_complete,
@@ -362,8 +367,10 @@ def canonical_energy(
             known_other_hvac if has_air_conditioners and known_meter_evidence else None
         ),
         "known_hvac_meter_kwh": known_hvac_meter if known_meter_evidence else None,
+        "operational_space_heating_kwh": known_space_heating if operational_heating_complete else None,
+        "known_operational_space_heating_kwh": known_space_heating if known_heating_evidence else None,
         "space_heating_kwh": known_space_heating if heating_complete else None,
-        "dhw_kwh": known_dhw if has_heat_pumps and heat_pump_complete else None,
+        "dhw_kwh": known_dhw if has_heat_pumps and dhw_complete else None,
         "cooling_kwh": (
             known_cooling if enabled and cooling_complete else None
         ),
@@ -456,7 +463,7 @@ def canonical_energy(
         "completeness": {
             "date": bool((coverage.get("date_coverage") or {}).get("complete", interval_complete)),
             "meter": meter_complete, "allocation": allocation_complete,
-            "space_heating": heating_complete, "dhw": heat_pump_complete,
+            "space_heating": heating_complete, "dhw": dhw_complete,
             "cooling": cooling_complete, "idle": allocation_complete,
             "hvac_meter": allocation_complete,
             "temperature": coverage.get("temperature_coverage", {}),

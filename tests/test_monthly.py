@@ -197,9 +197,9 @@ def test_rolling_report_has_all_13_calendar_positions_and_shelly_primary_cop():
     assert january["ecodan_heating_electricity_kwh"] == pytest.approx(10)
     assert january["ecodan_dhw_electricity_kwh"] == pytest.approx(5)
     assert january["raw_unassigned_before_fallback_kwh"] == pytest.approx(2)
-    assert january["primary_heating_cop"] == pytest.approx(3)
-    assert january["primary_dhw_cop"] == pytest.approx(4)
-    assert january["primary_cop_quality"] == "provisional_assumed_heating"
+    assert january["primary_heating_cop"] is None
+    assert january["primary_dhw_cop"] is None
+    assert january["primary_cop_quality"] == "unavailable_assumed_heating"
     assert january["vendor_heating_cop"] == pytest.approx(30 / 9)
     assert january["shelly_minus_vendor_kwh"] == pytest.approx(3)
     assert january["shelly_minus_vendor_percent"] == pytest.approx(100 * 3 / 13)
@@ -260,8 +260,8 @@ def test_hourly_aligned_midmonth_snapshot_uses_hourly_evidence():
         timezone="Europe/Ljubljana", end_month="2026-01", count=1,
     )["rows"][0]
     assert row["cutoff_match"] is True
-    assert row["primary_heating_cop"] == pytest.approx(1.5)
-    assert row["primary_cop_quality"] == "provisional_assumed_heating"
+    assert row["primary_heating_cop"] is None
+    assert row["primary_cop_quality"] == "unavailable_assumed_heating"
 
 
 def test_latest_same_month_snapshot_replaces_mtd_value_without_summing():

@@ -409,16 +409,15 @@ def build_rolling_month_report(
             )
         )
         assumed_value = float(assumed or 0)
-        primary_quality = (
-            "unavailable" if not cutoff_matches else
-            ("provisional_assumed_heating" if assumed_value > 0 else "measured_exact_cutoff")
-        )
-        primary_heating_cop = _ratio(thermal_heating, shelly_heating) if cutoff_matches else None
-        primary_dhw_cop = _ratio(thermal_dhw, shelly_dhw) if cutoff_matches else None
+        primary_matches = cutoff_matches and assumed_value == 0
+        primary_quality = ("unavailable" if not cutoff_matches else
+                           "unavailable_assumed_heating" if assumed_value > 0 else "measured_exact_cutoff")
+        primary_heating_cop = _ratio(thermal_heating, shelly_heating) if primary_matches else None
+        primary_dhw_cop = _ratio(thermal_dhw, shelly_dhw) if primary_matches else None
         primary_combined_cop = _ratio(
             _sum_complete((thermal_heating, thermal_dhw)),
             _sum_complete((shelly_heating, shelly_dhw)),
-        ) if cutoff_matches else None
+        ) if primary_matches else None
         vendor_heating_cop = _ratio(thermal_heating, vendor_heating_electricity)
         vendor_dhw_cop = _ratio(thermal_dhw, vendor_dhw_electricity)
         component_thermal = _sum_complete((thermal_heating, thermal_dhw))

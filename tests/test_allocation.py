@@ -154,3 +154,49 @@ def test_non_melcloud_heat_pump_state_mapping_is_configurable():
     assert classifier(StateSample(START, "space_heat")) == "confirmed_heating"
     assert classifier(StateSample(START, "hot_water")) == "dhw"
     assert classifier(StateSample(START, "vendor_new_state")) == "heating_assumed"
+
+
+def test_live_freshness_splits_confirmed_dhw_and_assumed_without_losing_meter():
+    start = datetime(2026, 11, 13, 17, tzinfo=UTC)
+    end = start + timedelta(hours=6)
+    mode = [StateSample(start, "heating_zones"),
+            StateSample(start + timedelta(hours=2), "heating_zones"),
+            StateSample(start + timedelta(hours=4), "heating_water"),
+            StateSample(start + timedelta(hours=4, minutes=30), "unavailable")]
+    result = allocate_interval(start=start, end=end, mode_samples=mode,
+        power_samples=[NumericSample(start, 1000)],
+        counter_samples=[NumericSample(start, 0), NumericSample(end, 6)],
+        classifier=configurable_classifier({"heating_zones": "confirmed_heating", "heating_water": "dhw"}, kind="heat_pump"),
+        maximum_power_gap=timedelta(hours=7), maximum_mode_gap=timedelta(hours=1),
+        assume_missing_mode=True, boundary_mode_unverified=True)
+    assert result.meter_kwh == 6
+    assert result.allocations_kwh == pytest.approx({"confirmed_heating": 1, "dhw": 0.5, "heating_assumed": 4.5})
+    assert result.residual_kwh == 0
+    assert result.assumed_mode_reasons_kwh == pytest.approx({"boundary_timestamp_unverified": 2, "expired_mode": 1, "unavailable_mode": 1.5})
+    assert result.covered_seconds == 21600
+
+
+def test_live_missing_mode_is_assumed_and_power_gaps_remain_uncovered():
+    start = datetime(2026, 11, 13, 17, tzinfo=UTC)
+    a = start + timedelta(minutes=42, seconds=9, microseconds=190143)
+    b = start + timedelta(minutes=42, seconds=19, microseconds=635809)
+    c = start + timedelta(minutes=43, seconds=8, microseconds=585921)
+    d = start + timedelta(minutes=43, seconds=9, microseconds=860044)
+    end = start + timedelta(hours=6)
+    result = allocate_interval(start=start, end=end, mode_samples=[],
+        power_samples=[NumericSample(start, 1000), NumericSample(a, None), NumericSample(b, 1000),
+                       NumericSample(c, None), NumericSample(d, 1000)],
+        counter_samples=[NumericSample(start, 0), NumericSample(end, 6)],
+        classifier=lambda sample: "confirmed_heating", maximum_power_gap=timedelta(hours=7),
+        maximum_mode_gap=timedelta(hours=1), assume_missing_mode=True, boundary_mode_unverified=True)
+    assert result.meter_kwh == 6
+    assert result.covered_seconds == pytest.approx(21600 - 11.719789)
+    assert result.allocations_kwh == pytest.approx({"heating_assumed": 6})
+    assert result.assumed_mode_reasons_kwh == pytest.approx({"missing_mode": 6})
+    assert result.raw_residual_kwh == pytest.approx(11.719789 / 3600)
+    assert result.quality == "uncertain"
+
+
+def test_selected_climate_heat_is_assumed_even_if_mapping_claims_confirmed():
+    classifier = configurable_classifier({"heat": "confirmed_heating"}, kind="heat_pump", selected_heat_only=True)
+    assert classifier(StateSample(START, "heat")) == "heating_assumed"

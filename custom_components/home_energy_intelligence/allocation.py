@@ -38,6 +38,7 @@ def configurable_classifier(
     state_attribute: str | None = None,
     seasonal_fallback: bool = False,
     strict_historical: bool = False,
+    selected_heat_only: bool = False,
 ) -> Callable[[StateSample], str]:
     """Build a classifier from UI configuration without vendor assumptions."""
     normalized = {str(key).lower(): str(value) for key, value in state_map.items()}
@@ -48,6 +49,8 @@ def configurable_classifier(
     def classify(sample: StateSample) -> str:
         raw = sample.attributes.get(state_attribute) if state_attribute else sample.state
         mapped = normalized.get(str(raw).lower())
+        if selected_heat_only and str(raw).lower() in {"heat", "heating"}:
+            return "heating_assumed"
         if mapped:
             return mapped
         if strict_historical:
@@ -161,6 +164,9 @@ def allocate_interval(
     maximum_power_gap: timedelta = timedelta(minutes=30),
     maximum_counter_delta_kwh: float = 500.0,
     reconciliation_tolerance_kwh: float = 0.05,
+    maximum_mode_gap: timedelta | None = None,
+    assume_missing_mode: bool = False,
+    boundary_mode_unverified: bool = False,
 ) -> AllocationResult:
     """Allocate energy by transitions, retaining any reconciliation residual."""
     period_seconds = elapsed_seconds(start, end)
@@ -172,15 +178,19 @@ def allocate_interval(
     boundaries = {start, end}
     boundaries.update(sample.timestamp for sample in modes if start < sample.timestamp < end)
     boundaries.update(sample.timestamp for sample in powers if start < sample.timestamp < end)
+    if maximum_mode_gap is not None:
+        boundaries.update(sample.timestamp + maximum_mode_gap for sample in modes
+                          if start < sample.timestamp + maximum_mode_gap < end)
     instants = sorted(boundaries)
     allocations: dict[str, float] = {}
+    assumed_reasons: dict[str, float] = {}
     covered_seconds = 0.0
     rejected = 0
 
     for segment_start, segment_end in zip(instants, instants[1:], strict=False):
         mode = _at_or_before(modes, segment_start)
         power = _at_or_before(powers, segment_start)
-        if mode is None or power is None or power.value is None:
+        if power is None or power.value is None or (mode is None and not assume_missing_mode):
             continue
         if segment_start - power.timestamp > maximum_power_gap:
             continue
@@ -191,8 +201,17 @@ def allocate_interval(
         if usable_end <= segment_start:
             continue
         seconds = elapsed_seconds(segment_start, usable_end)
-        category = classifier(mode)
-        allocations[category] = allocations.get(category, 0.0) + power.value * seconds / 3_600_000
+        unreliable_mode = (mode is None or str(mode.state).lower() in {"unknown", "unavailable", "none", ""}
+            or (maximum_mode_gap is not None and segment_start - mode.timestamp >= maximum_mode_gap)
+            or (boundary_mode_unverified and mode.timestamp == start))
+        category = "heating_assumed" if assume_missing_mode and unreliable_mode else classifier(mode)
+        energy = power.value * seconds / 3_600_000
+        if assume_missing_mode and unreliable_mode:
+            reason = ("missing_mode" if mode is None else
+                      "unavailable_mode" if str(mode.state).lower() in {"unknown", "unavailable", "none", ""} else
+                      "boundary_timestamp_unverified" if boundary_mode_unverified and mode.timestamp == start else "expired_mode")
+            assumed_reasons[reason] = assumed_reasons.get(reason, 0.0) + energy
+        allocations[category] = allocations.get(category, 0.0) + energy
         covered_seconds += seconds
 
     meter_kwh, reset_count, counter_rejected = counter_delta(
@@ -200,11 +219,13 @@ def allocate_interval(
     )
     allocated_total = sum(allocations.values())
     residual = None if meter_kwh is None else meter_kwh - allocated_total
+    raw_residual = residual
     if residual is not None and abs(residual) <= reconciliation_tolerance_kwh:
         residual = 0.0
         if allocated_total > 0:
             scale = meter_kwh / allocated_total
             allocations = {key: value * scale for key, value in allocations.items()}
+            assumed_reasons = {key: value * scale for key, value in assumed_reasons.items()}
 
     coverage = 100.0 * covered_seconds / period_seconds
     total_rejected = rejected + counter_rejected
@@ -233,6 +254,8 @@ def allocate_interval(
         reset_count,
         total_rejected,
         quality,
+        raw_residual,
+        assumed_reasons if assume_missing_mode else None,
     )
 
 

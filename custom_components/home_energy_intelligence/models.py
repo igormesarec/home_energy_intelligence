@@ -81,6 +81,8 @@ class AllocationResult:
     reset_count: int = 0
     rejected_count: int = 0
     quality: str = "missing"
+    raw_residual_kwh: float | None = None
+    assumed_mode_reasons_kwh: dict[str, float] | None = None
 
     @property
     def coverage_percent(self) -> float:

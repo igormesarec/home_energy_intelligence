@@ -37,8 +37,10 @@ def test_diagnostic_explains_actual_canonical_gates(covered, quality, meter, eli
     output = daily_allocation_diagnostic(daily(covered, quality, meter), EQUIPMENT, "Europe/Ljubljana")
     hp = output["equipment"][0]
     assert hp["canonical_equipment_eligible"] is eligible
-    assert (output["canonical"]["space_heating_kwh"] is not None) is eligible
-    assert (output["canonical"]["dhw_kwh"] is not None) is eligible
+    assert output["canonical"]["space_heating_kwh"] is None
+    assert any("assumed_heating_not_canonical" in item["failed_gates"] for item in output["canonical_heating_unavailable_reasons"])
+    assert output["canonical"]["dhw_kwh"] is None
+    assert any("assumed_mode_could_include_dhw" in item["failed_gates"] for item in output["canonical_dhw_unavailable_reasons"])
     if gate:
         assert gate in hp["failed_gates"]
         assert gate in output["canonical_dhw_unavailable_reasons"][0]["failed_gates"]

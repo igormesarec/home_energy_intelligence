@@ -533,6 +533,7 @@ class HomeEnergyCoordinator:
             temperature_freshness=(timedelta(minutes=freshness_minutes)
                                    if freshness_minutes else None),
             seasonal_fallback=bool(self.config.get(CONF_SEASONAL_FALLBACK, False)),
+            mode_freshness=timedelta(minutes=int(self.config.get("historical_mode_freshness_minutes", 60))),
             maximum_power_gap=timedelta(
                 minutes=int(self.config.get("maximum_power_gap_minutes", 30))
             ),
@@ -695,6 +696,12 @@ class HomeEnergyCoordinator:
                     include_partial=reprocess_poor,
                 )
             )
+            if (needs_reprocess and not reprocess_poor
+                    and cursor.astimezone(zone).date() < local_today):
+                # Preserve existing historical records during automatic catch-up.
+                exists = await self.hass.async_add_executor_job(self.database.hourly_exists, cursor, end)
+                if exists:
+                    needs_reprocess = False
             if needs_reprocess:
                 changed += int(await self.async_process_hour(cursor, end))
             cursor = end
@@ -1480,12 +1487,17 @@ class HomeEnergyCoordinator:
                     history.state_map, kind=history.kind,
                     state_attribute=history.state_attribute,
                     seasonal_fallback=bool(self.config.get(CONF_SEASONAL_FALLBACK, False)),
+                    selected_heat_only=(history.kind == "heat_pump" and not history.state_attribute
+                                        and str(history.provenance.get("state_entity") or "").startswith("climate.")),
                 )
                 result = await self.hass.async_add_executor_job(partial(
                     allocate_interval, start=start, end=end, mode_samples=history.mode,
                     power_samples=history.power, counter_samples=history.counter,
                     classifier=classifier,
                     maximum_power_gap=timedelta(minutes=int(self.config.get("maximum_power_gap_minutes", 30))),
+                    maximum_mode_gap=timedelta(minutes=int(self.config.get("historical_mode_freshness_minutes", 60))) if history.kind == "heat_pump" else None,
+                    assume_missing_mode=history.kind == "heat_pump",
+                    boundary_mode_unverified=history.kind == "heat_pump",
                     maximum_counter_delta_kwh=float(self.config.get("counter_jump_limit_kwh", 500)),
                 ))
                 payload = {

@@ -50,7 +50,8 @@ class DailyAggregator:
                  maximum_counter_delta_kwh: float = 500.0,
                  assumed_heating_reporting: str = "separate",
                  strict_historical: bool = False,
-                 historical_trace: dict[str, list[dict]] | None = None) -> None:
+                 historical_trace: dict[str, list[dict]] | None = None,
+                 mode_freshness: timedelta = timedelta(minutes=60)) -> None:
         self.timezone = timezone
         self.cycle_hours = cycle_hours
         self.temperature_freshness = temperature_freshness
@@ -60,6 +61,7 @@ class DailyAggregator:
         self.assumed_heating_reporting = assumed_heating_reporting
         self.strict_historical = strict_historical
         self.historical_trace = historical_trace
+        self.mode_freshness = mode_freshness
 
     def aggregate(self, day: date, source: DailyInput) -> DailyRecord:
         start, end = local_day_bounds(day, self.timezone)
@@ -83,6 +85,10 @@ class DailyAggregator:
             categories: dict[str, float] = {}
             residual = 0.0
             residual_known = True
+            raw_residual_total = 0.0
+            raw_residual_known = True
+            assumed_mode_reasons: dict[str, float] = {}
+            assumed_mode_reasons_known = True
             covered = 0.0
             resets = 0
             rejected = 0
@@ -94,6 +100,8 @@ class DailyAggregator:
                 state_attribute=history.state_attribute,
                 seasonal_fallback=self.seasonal_fallback,
                 strict_historical=self.strict_historical,
+                selected_heat_only=(not self.strict_historical and history.kind == "heat_pump" and not history.state_attribute
+                                    and str(history.provenance.get("state_entity") or "").startswith("climate.")),
             )
             stored = {
                 (item.get("interval_start_utc"), item.get("interval_end_utc")): item
@@ -111,6 +119,8 @@ class DailyAggregator:
                         checkpoint_sources.append(checkpoint["source_provenance"])
                     interval_meter = checkpoint.get("meter_kwh")
                     interval_residual = checkpoint.get("residual_kwh")
+                    interval_raw_residual = checkpoint.get("raw_residual_kwh")
+                    interval_assumed_reasons = checkpoint.get("assumed_mode_reasons_kwh")
                     interval_categories = checkpoint.get("allocations_kwh", {})
                     interval_covered = float(checkpoint.get("covered_seconds", 0))
                     interval_resets = int(checkpoint.get("reset_count", 0))
@@ -132,9 +142,14 @@ class DailyAggregator:
                         classifier=classifier,
                         maximum_power_gap=self.maximum_power_gap,
                         maximum_counter_delta_kwh=self.maximum_counter_delta_kwh,
+                        maximum_mode_gap=self.mode_freshness if history.kind == "heat_pump" else None,
+                        assume_missing_mode=history.kind == "heat_pump",
+                        boundary_mode_unverified=history.kind == "heat_pump",
                     ))
                     interval_meter = result.meter_kwh
                     interval_residual = result.residual_kwh
+                    interval_raw_residual = result.raw_residual_kwh
+                    interval_assumed_reasons = result.assumed_mode_reasons_kwh
                     interval_categories = result.allocations_kwh
                     interval_covered = result.covered_seconds
                     interval_resets = result.reset_count
@@ -148,6 +163,15 @@ class DailyAggregator:
                     residual_known = False
                 else:
                     residual += float(interval_residual)
+                if interval_raw_residual is None:
+                    raw_residual_known = False
+                else:
+                    raw_residual_total += float(interval_raw_residual)
+                if isinstance(interval_assumed_reasons, dict):
+                    for reason, value in interval_assumed_reasons.items():
+                        assumed_mode_reasons[reason] = assumed_mode_reasons.get(reason, 0.0) + float(value)
+                else:
+                    assumed_mode_reasons_known = False
                 for category, kwh in interval_categories.items():
                     categories[category] = categories.get(category, 0.0) + kwh
                 covered += interval_covered
@@ -192,6 +216,8 @@ class DailyAggregator:
                 "meter_kwh": meter_value,
                 "categories": categories,
                 "residual_kwh": residual if residual_known else None,
+                "raw_residual_before_reconciliation_kwh": raw_residual_total if raw_residual_known else None,
+                "assumed_mode_reasons_kwh": assumed_mode_reasons if assumed_mode_reasons_known else None,
                 "coverage_percent": 100 * covered / elapsed_seconds(start, end),
                 "covered_seconds": covered,
                 "period_seconds": elapsed_seconds(start, end),
