@@ -366,3 +366,35 @@ def test_v7_monthly_ledger_audit_and_delete_preserve_existing_database(tmp_path)
     audit = database.monthly_ecodan_snapshot_audit(created["id"])
     assert [item["action"] for item in audit] == ["create", "update", "delete"]
     assert database.monthly_ecodan_snapshots() == []
+
+
+@pytest.mark.parametrize("coverage,quality,assumed,cutoff_match,primary_available", [
+    (99.99999999999997, "good", 0, True, True),
+    (100.00000000000009, "good", 0, True, True),
+    (99.999999999, "good", 0, False, False),
+    (99.996609, "good", 0, False, False),
+    (99.67445030555554, "good", 0, False, False),
+    (99.3470623888889, "good", 0, False, False),
+    (90.79033033333329, "good", 0, False, False),
+    (99.99999999999997, "partial", 0, False, False),
+    (99.99999999999997, "good", 1, True, False),
+    (None, "good", 0, False, False),
+    (float("nan"), "good", 0, False, False),
+])
+def test_hourly_monthly_coverage_allows_only_floating_point_roundoff(coverage, quality, assumed, cutoff_match, primary_available):
+    entry = normalize_monthly_snapshot(snapshot(report_month="2026-01", cutoff_local_date="2026-01-01",
+        cutoff_local_time="01:00", cutoff_certainty="exact"), "Europe/Ljubljana")
+    start = datetime(2025, 12, 31, 23, tzinfo=UTC)
+    item = daily_record(local_date="2026-01-01", period_start=start.isoformat(),
+                        period_end=(start + timedelta(hours=1)).isoformat())
+    item["day_seconds"] = 3600
+    allocation = item["allocations"]["hp_main"]
+    allocation.update(covered_seconds=3600, period_seconds=3600, coverage_percent=coverage,
+                      quality=quality, reported_assumed_heating_kwh=assumed,
+                      residual_kwh=0, uncertain_residual_kwh=0,
+                      categories={"confirmed_heating": 8, "dhw": 5, "heating_assumed": assumed})
+    row = build_rolling_month_report(daily_records=[], hourly_records=[item], snapshots=[entry],
+        equipment=[{"equipment_id": "hp_main", "kind": "heat_pump", "enabled": True}],
+        timezone="Europe/Ljubljana", end_month="2026-01", count=1)["rows"][0]
+    assert row["cutoff_match"] is cutoff_match
+    assert (row["primary_heating_cop"] is not None) is primary_available

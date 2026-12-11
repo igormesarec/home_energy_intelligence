@@ -189,6 +189,15 @@ def _sum_complete(values: Iterable[float | None]) -> float | None:
     return None if not values or any(value is None for value in values) else sum(values)
 
 
+def _hourly_full_coverage(value: Any) -> bool:
+    """Accept only roundoff at 100%; do not relax completeness for real gaps."""
+    # 1e-10 percentage points is 3.6 nanoseconds per hour; observed
+    # accumulation error is below 1.2e-13 percentage points.
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value)
+            and math.isclose(value, 100.0, rel_tol=0.0, abs_tol=1e-10))
+
+
 def _allocation_subtotal(item: dict[str, Any], *keys: str) -> float | None:
     """Keep a confirmed zero distinct from an unavailable allocation subtotal."""
     return _sum_complete(item.get(key) for key in keys)
@@ -337,7 +346,7 @@ def build_rolling_month_report(
                     hourly["period_coverage"] = {
                         "date_coverage": {"complete_through_available_cutoff": True},
                         "allocation_coverage": {"complete": all(
-                            item.get("allocations", {}).get(eid, {}).get("coverage_percent") == 100
+                            _hourly_full_coverage(item.get("allocations", {}).get(eid, {}).get("coverage_percent"))
                             and item.get("allocations", {}).get(eid, {}).get("meter_kwh") is not None
                             and item.get("allocations", {}).get(eid, {}).get("quality") not in {"partial", "poor", "missing", "missing_counter", "unreconciled"}
                             for item in hours for eid in heat_pump_ids
