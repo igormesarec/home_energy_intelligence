@@ -810,3 +810,37 @@ await panel.downloadLiveModeEvidence();process.stdout.write(JSON.stringify({requ
     assert result['request'] == {'type': 'home_energy_intelligence/live_mode_evidence', 'equipment_id': 'hp'}
     assert result['success'] == 'success' and result['clicked']
     assert 'unauthorized' in result['error'] and 'Admin required' in result['error']
+
+def test_scatter_partial_daily_evidence_and_overlaps_do_not_change_regression():
+    output = run_panel(r"""
+panel.overviewData={floor_area_m2:170};panel.responseProfileData={points:[{status:'validated',outdoor_mean_c:1,heating_electricity_kwh:8,local_date:'2026-12-01'},{status:'validated',outdoor_mean_c:2,heating_electricity_kwh:7,local_date:'2026-12-02'},{status:'validated',outdoor_mean_c:3,heating_electricity_kwh:6,local_date:'2026-12-03'},{status:'excluded',outdoor_mean_c:3,supported_heating_subtotal_kwh:17,local_date:'2026-12-04',exclusion_reasons:['assumed_selected_or_estimated_heating'],equipment_heating:[{display_name:'HP',space_heating_kwh:17,confirmed_heating_kwh:5,uncertain_heating_kwh:12}]},{status:'excluded',outdoor_mean_c:null,supported_heating_subtotal_kwh:8,local_date:'2026-12-05',exclusion_reasons:['outdoor_temperature_unavailable']},{status:'excluded',outdoor_mean_c:4,supported_heating_subtotal_kwh:null,local_date:'2026-12-06',exclusion_reasons:['incomplete_heating_classification']}]};
+panel.v02Report={recovered_heating:{whole_house:[{local_date:'2026-12-04',outdoor_mean_c:3,known_heating_kwh:50,components:[],missing_sources:[]}]}};
+const energy=panel.scatterChart();panel.heatingIntensity=true;const intensity=panel.scatterChart();process.stdout.write(JSON.stringify({energy,intensity}));
+""", {})
+    result=json.loads(output)
+    assert '17.000 kWh/day' in result['energy'] and '50.000 kWh/day' not in result['energy']
+    assert '0.100 kWh/m²/day' in result['intensity']
+    assert 'y = -1.0000x + 9.0000' in result['energy']
+    assert 'Partial / provisional 1' in result['energy'] and 'Unavailable 2' in result['energy']
+    assert '2026-12-05' in result['energy'] and '2026-12-06' in result['energy']
+
+def test_same_cutoff_partial_values_are_labeled_and_never_subtracted():
+    output = run_panel(r"""
+panel.historyPreset='today';panel.historyCoverage={complete:false};panel.historySummary={energy:{space_heating_kwh:null,known_space_heating_kwh:26.3,dhw_kwh:null,known_dhw_kwh:.1,heating_and_dhw_kwh:null},temperatures:{}};
+panel.overviewData={today_interval_coverage:{complete:true,expected_seconds:3600},yesterday_interval_coverage:{complete:true,expected_seconds:3600},yesterday_same_cutoff:{energy:{space_heating_kwh:null,known_space_heating_kwh:20,dhw_kwh:null,known_dhw_kwh:.2,heating_and_dhw_kwh:null}},yesterday_full:{energy:{}}};
+panel.history=[];panel.equipment=[];panel.temperatureSources=[];process.stdout.write(panel.overview());
+""", {})
+    assert 'Yesterday same cutoff 20.0 kWh · partial known subtotal; comparison unavailable' in output
+    assert 'Yesterday same cutoff 0.2 kWh · partial known subtotal; comparison unavailable' in output
+    assert 'Yesterday same cutoff 20.2 kWh · partial known subtotal; comparison unavailable' in output
+    assert 'Δ' not in output
+
+
+def test_same_cutoff_difference_requires_comparable_intervals():
+    output = run_panel(r"""
+process.stdout.write(panel.comparisonText(10,8,15,'kWh',null,false)+'\n'+panel.comparisonText(10,8,15,'kWh',null,true)+'\n'+panel.comparisonText(null,null,null,'kWh',0,true));
+""", {})
+    lines=output.splitlines()
+    assert 'comparison unavailable' in lines[0] and 'Δ' not in lines[0]
+    assert 'Δ +2.0 kWh' in lines[1]
+    assert '0.0 kWh · partial known subtotal' in lines[2]

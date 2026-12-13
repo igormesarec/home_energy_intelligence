@@ -1039,3 +1039,25 @@ def test_today_partial_replaces_finalized_row_in_memory_only():
     assert replace_with_partial_day(
         [finalized, earlier], None, local_date="2026-10-29"
     ) == [earlier]
+
+def test_response_partial_subtotal_keeps_assumed_out_of_validation():
+    record = _hour(datetime(2026, 12, 1, tzinfo=UTC), 4)
+    record.update({"local_date": "2026-12-01", "finalized": True})
+    record["temperatures"] = {"outdoor": {"mean": 5, "coverage_percent": 100, "quality": "good"}}
+    record["allocations"]["hp-a"]["categories"] = {"confirmed_heating": 1, "heating_assumed": 3}
+    point = heating_response_profile([record], EQUIPMENT[:1], outdoor_source_id="outdoor", floor_area_m2=170)["points"][0]
+    assert point["status"] == "excluded"
+    assert point["supported_heating_subtotal_kwh"] == 4
+    assert "assumed_selected_or_estimated_heating" in point["exclusion_reasons"]
+    record["allocations"]["hp-a"]["meter_kwh"] = None
+    assert heating_response_profile([record], EQUIPMENT[:1], outdoor_source_id="outdoor", floor_area_m2=170)["points"][0]["supported_heating_subtotal_kwh"] is None
+
+def test_same_cutoff_canonical_response_preserves_known_heating_and_dhw():
+    start = datetime(2026, 12, 12, tzinfo=UTC)
+    row = _hour(start, 4)
+    row['allocations']['hp-a'].update({'meter_kwh': 4, 'quality': 'partial', 'coverage_percent': 80, 'categories': {'confirmed_heating': 2, 'heating_assumed': 1, 'dhw': 1}, 'reported_assumed_heating_kwh': 1})
+    combined = combine_interval_records([row], expected_start=start, expected_end=start + timedelta(hours=1))
+    energy = canonical_energy(combined, EQUIPMENT[:1])
+    assert energy['space_heating_kwh'] is None and energy['dhw_kwh'] is None
+    assert energy['known_space_heating_kwh'] == pytest.approx(3)
+    assert energy['known_dhw_kwh'] == pytest.approx(1)
