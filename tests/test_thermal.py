@@ -139,3 +139,27 @@ def test_thermal_configuration_translations_are_synchronized():
             fields = document[flow]["step"]["data_sources"]["data"]
             assert required.issubset(fields)
             assert "thermal_source_incomplete" in document[flow]["error"]
+
+def test_estimated_or_unknown_electricity_cannot_create_measured_interval_cop():
+    start = datetime(2026, 12, 11, tzinfo=UTC)
+    interval = {'ecodan_equipment_id':'hp-main','start_utc':start.isoformat(),
+                'end_utc':(start+timedelta(hours=1)).isoformat()}
+    equipment=[{'equipment_id':'hp-main','kind':'heat_pump','enabled':True}]
+    for key in ('heating_estimated','dhw_estimated','unknown'):
+        record=hourly(start,heat=1,dhw=1)
+        record['allocations']['hp-main']['categories'][key]=1
+        record['allocations']['hp-main']['meter_kwh']=3
+        record['allocations']['hp-main']['residual_kwh']=0
+        result=match_classified_electricity(interval,[record],equipment)
+        assert result['exact_match'] is False
+        assert result['heating_electricity_kwh'] is None
+        assert result['dhw_electricity_kwh'] is None
+
+def test_missing_residual_does_not_hide_unreconciled_interval():
+    start = datetime(2026, 12, 11, tzinfo=UTC)
+    record = hourly(start, heat=1, dhw=1)
+    record['allocations']['hp-main']['meter_kwh'] = 3
+    result = match_classified_electricity({'ecodan_equipment_id':'hp-main','start_utc':start.isoformat(),
+        'end_utc':(start+timedelta(hours=1)).isoformat()}, [record],
+        [{'equipment_id':'hp-main','kind':'heat_pump','enabled':True}])
+    assert result['exact_match'] is False

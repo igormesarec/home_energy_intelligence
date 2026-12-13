@@ -1061,3 +1061,15 @@ def test_same_cutoff_canonical_response_preserves_known_heating_and_dhw():
     assert energy['space_heating_kwh'] is None and energy['dhw_kwh'] is None
     assert energy['known_space_heating_kwh'] == pytest.approx(3)
     assert energy['known_dhw_kwh'] == pytest.approx(1)
+
+def test_estimated_heat_and_dhw_are_not_promoted_to_canonical_totals():
+    record = _hour(datetime(2026, 12, 12, tzinfo=UTC), 4)
+    record['allocations']['hp-a'].update({'meter_kwh': 4, 'quality': 'good', 'coverage_percent': 100,
+        'categories': {'confirmed_heating': 1, 'heating_estimated': 1, 'dhw': 1, 'dhw_estimated': .5, 'unknown': .5},
+        'residual_kwh': 0, 'reported_assumed_heating_kwh': 0})
+    energy = canonical_energy(record, EQUIPMENT[:1])
+    assert energy['space_heating_kwh'] is None
+    assert energy['dhw_kwh'] is None
+    assert energy['known_operational_space_heating_kwh'] == pytest.approx(2)
+    assert energy['known_operational_dhw_kwh'] == pytest.approx(1.5)
+    assert energy['unknown_kwh'] == pytest.approx(.5)

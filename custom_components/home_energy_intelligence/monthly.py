@@ -235,7 +235,7 @@ def _dhw_zero_proven(records, equipment):
                     or allocation.get("meter_kwh") is None
                     or float(allocation.get("coverage_percent") or 0) < 99.999
                     or any(float(value or 0) != 0 for value in (
-                        categories.get("dhw"), categories.get("unknown"),
+                        categories.get("dhw"), categories.get("dhw_estimated"), categories.get("heating_estimated"), categories.get("unknown"),
                         categories.get("heating_assumed"), allocation.get("residual_kwh"),
                         allocation.get("heating_assumed_unknown_mode_kwh"),
                     ))):
@@ -418,9 +418,17 @@ def build_rolling_month_report(
             )
         )
         assumed_value = float(assumed or 0)
-        primary_matches = cutoff_matches and assumed_value == 0
+        uncertain_electricity = any(
+            any(float((allocation.get("categories") or {}).get(key) or 0) != 0
+                for key in ("heating_estimated", "dhw_estimated", "unknown"))
+            or float(allocation.get("residual_kwh") or 0) != 0
+            for record in records for equipment_id, allocation in (record.get("allocations") or {}).items()
+            if str(equipment_id) in heat_pump_ids and isinstance(allocation, dict)
+        )
+        primary_matches = cutoff_matches and assumed_value == 0 and not uncertain_electricity
         primary_quality = ("unavailable" if not cutoff_matches else
-                           "unavailable_assumed_heating" if assumed_value > 0 else "measured_exact_cutoff")
+                           "unavailable_assumed_heating" if assumed_value > 0 else
+                           "unavailable_uncertain_allocation" if uncertain_electricity else "measured_exact_cutoff")
         primary_heating_cop = _ratio(thermal_heating, shelly_heating) if primary_matches else None
         primary_dhw_cop = _ratio(thermal_dhw, shelly_dhw) if primary_matches else None
         primary_combined_cop = _ratio(
