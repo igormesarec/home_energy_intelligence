@@ -527,6 +527,7 @@ class HomeEnergyCoordinator:
 
     def _aggregator(self) -> DailyAggregator:
         freshness_minutes = int(self.config.get(CONF_TEMPERATURE_FRESHNESS_MINUTES, 0))
+        estimator_since = self._operational_estimator_since()
         return DailyAggregator(
             self.timezone,
             cycle_hours=int(self.config.get(CONF_CYCLE_HOURS, 6)),
@@ -534,6 +535,8 @@ class HomeEnergyCoordinator:
                                    if freshness_minutes else None),
             seasonal_fallback=bool(self.config.get(CONF_SEASONAL_FALLBACK, False)),
             mode_freshness=timedelta(minutes=int(self.config.get("historical_mode_freshness_minutes", 60))),
+            estimated_mode_maximum_age=timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120))) if estimator_since else None,
+            operational_estimator_since=estimator_since,
             maximum_power_gap=timedelta(
                 minutes=int(self.config.get("maximum_power_gap_minutes", 30))
             ),
@@ -542,6 +545,16 @@ class HomeEnergyCoordinator:
                 self.config.get("assumed_heating_reporting", "separate")
             ),
         )
+
+    def _operational_estimator_since(self):
+        """Only process intervals starting after an explicit activation."""
+        if not self.config.get("operational_mode_estimator"):
+            return None
+        try:
+            since = datetime.fromisoformat(self.config["operational_estimator_since"])
+            return since.astimezone(UTC) if since.tzinfo else None
+        except (KeyError, TypeError, ValueError):
+            return None
 
     async def async_process_day(self, day: date, *, reason: str = "daily_close") -> bool:
         job_id = await self.hass.async_add_executor_job(
@@ -1483,6 +1496,8 @@ class HomeEnergyCoordinator:
             source = await self._async_collect_range(start, end, equipment_ids=equipment_ids)
             changed = 0
             for device, history in source.devices.items():
+                estimator_since = self._operational_estimator_since()
+                estimate = history.kind == "heat_pump" and estimator_since is not None and start >= estimator_since
                 classifier = configurable_classifier(
                     history.state_map, kind=history.kind,
                     state_attribute=history.state_attribute,
@@ -1495,7 +1510,9 @@ class HomeEnergyCoordinator:
                     power_samples=history.power, counter_samples=history.counter,
                     classifier=classifier,
                     maximum_power_gap=timedelta(minutes=int(self.config.get("maximum_power_gap_minutes", 30))),
-                    maximum_mode_gap=timedelta(minutes=int(self.config.get("historical_mode_freshness_minutes", 60))) if history.kind == "heat_pump" else None,
+                    maximum_mode_gap=timedelta(minutes=60 if estimate else int(self.config.get("historical_mode_freshness_minutes", 60))) if history.kind == "heat_pump" else None,
+                    estimated_mode_maximum_age=timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120))) if estimate else None,
+                    reconciliation_tolerance_kwh=0 if estimate else 0.05,
                     assume_missing_mode=history.kind == "heat_pump",
                     boundary_mode_unverified=history.kind == "heat_pump",
                     maximum_counter_delta_kwh=float(self.config.get("counter_jump_limit_kwh", 500)),
@@ -1505,6 +1522,13 @@ class HomeEnergyCoordinator:
                     "source_provenance": history.provenance,
                     "collected_at": datetime.now(UTC).isoformat(),
                 }
+                if estimate:
+                    error = result.raw_residual_kwh
+                    payload["operational_reconciliation"] = {
+                        "residual_kwh": error, "target_fraction": 0.01,
+                        "minimum_tolerance_kwh": 0.001,
+                        "within_target": (abs(error) <= max(0.001, abs(result.meter_kwh) * 0.01)) if error is not None and result.meter_kwh is not None else None,
+                    }
                 changed += int(await self.hass.async_add_executor_job(
                     self.database.upsert_checkpoint, start, end, local_start.date().isoformat(),
                     device, payload,
@@ -1842,6 +1866,20 @@ class HomeEnergyCoordinator:
         entity_ids += [entity for entity in site_sources.values() if entity]
         entity_ids += [item.entity_id for item in temperature_sources]
         history = await self.reader.async_history(sorted(set(entity_ids)), start, end)
+        prior_modes = {}
+        estimator_since = self._operational_estimator_since()
+        if estimator_since is not None and start >= estimator_since and not strict_sources:
+            mode_entities = sorted({item.state_entity for item in equipment if item.kind == "heat_pump" and item.state_entity})
+            if mode_entities:
+                lookback = start - timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120)))
+                try:
+                    before = await self.reader.async_history_limited(mode_entities, lookback, start, 20000)
+                    for entity in mode_entities:
+                        observations = [sample for sample in states_to_modes(before.get(entity, [])) if lookback < sample.timestamp < start]
+                        if observations:
+                            prior_modes[entity] = max(observations, key=lambda sample: sample.timestamp)
+                except Exception:
+                    _LOGGER.warning("Operational estimator preceding mode evidence unavailable", exc_info=True)
 
         statistic_entities = {item.energy_entity for item in equipment if item.energy_entity}
         statistic_entities |= {entity for entity in site_sources.values() if entity}
@@ -2062,12 +2100,21 @@ class HomeEnergyCoordinator:
 
         devices = {}
         for item in equipment:
+            modes = states_to_modes(history.get(item.state_entity, [])) if item.state_entity else []
+            prior = prior_modes.get(item.state_entity)
+            if prior:
+                attribute = item.state_attribute
+                def mode_value(sample):
+                    return sample.attributes.get(attribute) if attribute else sample.state
+                if modes and modes[0].timestamp == start and mode_value(modes[0]) == mode_value(prior):
+                    modes = modes[1:]
+                modes.insert(0, prior)
             devices[item.equipment_id] = DeviceHistory(
                 counter=await numeric(f"equipment.{item.equipment_id}.energy", item.energy_entity,
                                       statistics_type="counter", dimension="energy"),
                 power=await numeric(f"equipment.{item.equipment_id}.power", item.power_entity,
                                     dimension="power"),
-                mode=states_to_modes(history.get(item.state_entity, [])) if item.state_entity else [],
+                mode=modes,
                 kind=item.kind, state_map=item.state_map, state_attribute=item.state_attribute,
                 provenance={
                     "energy_entity": item.energy_entity, "power_entity": item.power_entity,

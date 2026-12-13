@@ -844,3 +844,12 @@ process.stdout.write(panel.comparisonText(10,8,15,'kWh',null,false)+'\n'+panel.c
     assert 'comparison unavailable' in lines[0] and 'Δ' not in lines[0]
     assert 'Δ +2.0 kWh' in lines[1]
     assert '0.0 kWh · partial known subtotal' in lines[2]
+
+def test_estimated_ecodan_values_are_visibly_provisional():
+    output = run_panel(r"""
+panel.historySummary={energy:{equipment:[{equipment_id:'hp',display_name:'Heat pump',kind:'heat_pump',known_confirmed_heating_kwh:2,known_assumed_heating_kwh:0,known_estimated_hp_heating_kwh:3,known_dhw_kwh:1,known_estimated_dhw_kwh:4,known_idle_kwh:.5,residual_kwh:.1,coverage_percent:100,operational_reconciliation:{within_target:false}}]},allocations:{hp:{categories:{unknown:2}}}};panel.v02Report={};panel.selectedPeriod={};process.stdout.write(panel.wholeHouseEnergyCard());
+""", {})
+    assert 'estimated heating 3.00 kWh' in output
+    assert 'estimated DHW 4.00 kWh' in output
+    assert 'raw unknown 2.00 kWh' in output and 'residual 0.10 kWh' in output
+    assert 'outside 1% target' in output

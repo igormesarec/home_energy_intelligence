@@ -134,7 +134,7 @@ def test_unreliable_counter_cannot_restore_inflated_checkpoint(day):
     assert allocation["authoritative_counter_source"] == "recorder_statistics"
 
 
-def test_heat_pump_residual_is_assumed_only_for_reporting_and_remains_auditable():
+def test_heat_pump_residual_remains_unassigned_and_auditable():
     day = date(2026, 10, 25)
     start, end = local_day_bounds(day, "Europe/Ljubljana")
     history = DeviceHistory(
@@ -149,13 +149,13 @@ def test_heat_pump_residual_is_assumed_only_for_reporting_and_remains_auditable(
     assert hp["categories"].get("dhw", 0) == 0
     assert hp["residual_kwh"] == 10
     assert hp["uncertain_residual_kwh"] == 10
-    assert hp["reported_assumed_heating_kwh"] == 10
-    assert hp["reported_heating_kwh"] == 10
+    assert hp["reported_assumed_heating_kwh"] == 0
+    assert hp["reported_heating_kwh"] == 0
     assert hp["shelly_total_kwh"] == 10
     assert hp["heating_assumed_unknown_mode_kwh"] == 0
-    assert hp["heating_assumed_residual_kwh"] == 10
+    assert hp["heating_assumed_residual_kwh"] == 0
     assert hp["raw_unassigned_before_fallback_kwh"] == 10
-    assert hp["remaining_unassigned_after_fallback_kwh"] == 0
+    assert hp["remaining_unassigned_after_fallback_kwh"] == 10
 
 
 def test_missing_optional_sources_remain_unavailable_not_zero():
@@ -191,3 +191,21 @@ def test_temperature_rejection_payload_is_json_serializable_for_database():
     )
     json.dumps(result.as_dict(), allow_nan=False)
     assert result.temperatures["outdoor"]["rejections"][0]["reason"] == "invalid_sentinel"
+
+def test_estimator_activation_is_forward_only_and_disabled_by_default():
+    day = date(2026, 12, 12)
+    start, _ = local_day_bounds(day, 'Europe/Ljubljana')
+    end = start + timedelta(hours=1)
+    source = DailyInput(devices={'hp': DeviceHistory(kind='heat_pump', state_map={'heating_water':'dhw'},
+        mode=[StateSample(start - timedelta(minutes=90), 'heating_water')],
+        power=[NumericSample(start,1000), NumericSample(end,1000)],
+        counter=[NumericSample(start,10),NumericSample(end,11)])}, site_counters={}, temperatures={})
+    kwargs={'maximum_power_gap':timedelta(hours=1)}
+    old = DailyAggregator('Europe/Ljubljana', **kwargs).aggregate_range(day,start,end,source).allocations['hp']
+    new = DailyAggregator('Europe/Ljubljana', estimated_mode_maximum_age=timedelta(hours=2), operational_estimator_since=start, **kwargs).aggregate_range(day,start,end,source).allocations['hp']
+    before = DailyAggregator('Europe/Ljubljana', estimated_mode_maximum_age=timedelta(hours=2), operational_estimator_since=end, **kwargs).aggregate_range(day,start,end,source).allocations['hp']
+    assert old['categories'] == before['categories']
+    assert new['categories']['dhw_estimated'] == pytest.approx(.5)
+    assert new['categories']['unknown'] == pytest.approx(.5)
+    assert new['meter_kwh'] == pytest.approx(1)
+    assert new['operational_reconciliation']['within_target'] is True

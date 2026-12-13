@@ -51,7 +51,9 @@ class DailyAggregator:
                  assumed_heating_reporting: str = "separate",
                  strict_historical: bool = False,
                  historical_trace: dict[str, list[dict]] | None = None,
-                 mode_freshness: timedelta = timedelta(minutes=60)) -> None:
+                 mode_freshness: timedelta = timedelta(minutes=60),
+                 estimated_mode_maximum_age: timedelta | None = None,
+                 operational_estimator_since: datetime | None = None) -> None:
         self.timezone = timezone
         self.cycle_hours = cycle_hours
         self.temperature_freshness = temperature_freshness
@@ -62,6 +64,8 @@ class DailyAggregator:
         self.strict_historical = strict_historical
         self.historical_trace = historical_trace
         self.mode_freshness = mode_freshness
+        self.estimated_mode_maximum_age = estimated_mode_maximum_age
+        self.operational_estimator_since = operational_estimator_since
 
     def aggregate(self, day: date, source: DailyInput) -> DailyRecord:
         start, end = local_day_bounds(day, self.timezone)
@@ -142,7 +146,9 @@ class DailyAggregator:
                         classifier=classifier,
                         maximum_power_gap=self.maximum_power_gap,
                         maximum_counter_delta_kwh=self.maximum_counter_delta_kwh,
-                        maximum_mode_gap=self.mode_freshness if history.kind == "heat_pump" else None,
+                        maximum_mode_gap=(timedelta(minutes=60) if self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since else self.mode_freshness) if history.kind == "heat_pump" else None,
+                        estimated_mode_maximum_age=(self.estimated_mode_maximum_age if history.kind == "heat_pump" and self.operational_estimator_since and interval_start >= self.operational_estimator_since else None),
+                        reconciliation_tolerance_kwh=(0 if history.kind == "heat_pump" and self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since else 0.05),
                         assume_missing_mode=history.kind == "heat_pump",
                         boundary_mode_unverified=history.kind == "heat_pump",
                     ))
@@ -203,14 +209,10 @@ class DailyAggregator:
                 max(0.0, residual)
                 if residual_known and history.kind == "heat_pump" else 0.0
             )
-            assumed_from_modes = (
-                categories.get("heating_assumed", 0.0)
-                + (categories.get("unknown", 0.0) if history.kind == "heat_pump" and not self.strict_historical else 0.0)
-            )
-            reporting_assumed = assumed_from_modes + (0.0 if self.strict_historical else positive_residual)
+            assumed_from_modes = categories.get("heating_assumed", 0.0)
+            reporting_assumed = assumed_from_modes
             remaining_unassigned = (categories.get("unknown", 0.0) + positive_residual
-                                    if self.strict_historical and residual_known else
-                                    0.0 if residual_known else None)
+                                    if residual_known else None)
             meter_totals.append(meter_value)
             allocations[device] = {
                 "meter_kwh": meter_value,
@@ -243,17 +245,21 @@ class DailyAggregator:
                 "idle_other_kwh": (
                     categories.get("idle", 0.0) + categories.get("cooling", 0.0)
                 ),
-                "heating_assumed_unknown_mode_kwh": 0.0 if self.strict_historical else assumed_from_modes,
+                "heating_assumed_unknown_mode_kwh": assumed_from_modes,
                 "positive_reconciliation_residual_kwh": positive_residual,
-                "heating_assumed_residual_kwh": 0.0 if self.strict_historical else positive_residual,
+                "heating_assumed_residual_kwh": 0.0,
                 "raw_unassigned_before_fallback_kwh": (
-                    categories.get("unknown", 0.0) + positive_residual if self.strict_historical
-                    else assumed_from_modes + positive_residual
+                    categories.get("unknown", 0.0) + positive_residual
                 ),
                 "remaining_unassigned_after_fallback_kwh": remaining_unassigned,
                 "signed_overallocation_or_reconciliation_error_kwh": (
                     residual if residual_known and residual < 0 else 0.0
                 ),
+                "operational_reconciliation": ({
+                    "residual_kwh": residual if residual_known else None,
+                    "target_fraction": 0.01, "minimum_tolerance_kwh": 0.001,
+                    "within_target": (abs(residual) <= max(0.001, abs(meter_value) * 0.01)) if residual_known and meter_value is not None else None,
+                } if history.kind == "heat_pump" and self.estimated_mode_maximum_age and self.operational_estimator_since and start >= self.operational_estimator_since else None),
                 "classification_coverage_seconds": covered,
                 "classification_expected_seconds": elapsed_seconds(start, end),
                 "reported_heating_kwh": None if meter_value is None else (

@@ -197,6 +197,11 @@ def match_classified_electricity(
         if coverage is None or float(coverage) < 99.999:
             issues.append("classification_incomplete")
             continue
+        if any(float(device.get(key) or 0) != 0 for key in (
+            "known_estimated_hp_heating_kwh", "known_estimated_dhw_kwh", "unknown_kwh", "residual_kwh"
+        )):
+            issues.append("uncertain_allocation")
+            continue
         confirmed = float(device.get("known_confirmed_heating_kwh") or 0)
         assumed = float(device.get("known_assumed_heating_kwh") or 0)
         confirmed_heating += confirmed

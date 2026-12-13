@@ -460,6 +460,8 @@ class _Wizard:
                     },
                 )
             values.pop("test_representative_sources", None)
+            if user_input.get("operational_mode_estimator") and not self.result.get("operational_mode_estimator"):
+                values["operational_estimator_since"] = datetime.now(UTC).isoformat()
             for key in (
                 "representative_indoor_source_id", "representative_outdoor_source_id",
             ):
@@ -548,6 +550,8 @@ class _Wizard:
     def _data_quality_schema(self, values=None):
         values = values or self.result
         schema = {
+            vol.Required("operational_mode_estimator", default=values.get("operational_mode_estimator", False)): selector.BooleanSelector(),
+            vol.Required("operational_mode_carry_minutes", default=values.get("operational_mode_carry_minutes", 120)): vol.All(vol.Coerce(int), vol.Range(min=60, max=1440)),
             vol.Required("maximum_power_gap_minutes", default=values.get("maximum_power_gap_minutes", 30)): vol.Coerce(int),
             vol.Required("counter_jump_limit_kwh", default=values.get("counter_jump_limit_kwh", 500)): vol.Coerce(float),
             vol.Required(
