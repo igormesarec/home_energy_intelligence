@@ -533,6 +533,7 @@ def heating_response_profile(
 
         devices = energy.get("equipment") or []
         equipment_heating = []
+        supported_subtotals = []
         for item in devices:
             confirmed = _number(item.get("known_confirmed_heating_kwh")) or 0.0
             uncertain = sum(
@@ -555,6 +556,25 @@ def heating_response_profile(
                 ),
                 "coverage_percent": item.get("coverage_percent"),
             })
+            allocation = (record.get("allocations") or {}).get(str(item.get("equipment_id"))) or {}
+            categories = allocation.get("known_categories", allocation.get("categories")) or {}
+            raw_uncertain = [_number(categories.get(key)) for key in ("heating_assumed", "heating_selected", "heating_estimated") if key in categories]
+            if any(value is not None and isfinite(value) and value > 0 for value in raw_uncertain):
+                reasons.append("assumed_selected_or_estimated_heating")
+                equipment_heating[-1]["uncertain_heating_kwh"] = sum(value for value in raw_uncertain if value is not None and isfinite(value) and value >= 0)
+                equipment_heating[-1]["space_heating_kwh"] = confirmed + equipment_heating[-1]["uncertain_heating_kwh"]
+            names = ("confirmed_heating", "heating", "heating_assumed") if item.get("kind") == "heat_pump" else ("heating", "heating_selected", "heating_estimated")
+            values = [_number(categories[key]) for key in names if key in categories]
+            meter = _number(allocation.get("meter_kwh"))
+            measured = (meter is not None and isfinite(meter) and meter >= 0) or (
+                allocation.get("known_available") is True and "known_categories" in allocation
+            )
+            if (item.get("known_available") and measured
+                    and allocation.get("quality") not in {"missing", "poor", "missing_counter", "unreconciled", "invalid"}
+                    and values and all(value is not None and isfinite(value) and value >= 0 for value in values)):
+                supported_subtotals.append(sum(values))
+        if any(item["uncertain_heating_kwh"] > 0 for item in equipment_heating):
+            reasons.append("assumed_selected_or_estimated_heating")
         outdoor_validated_seconds = _number(temperature.get("coverage_seconds"))
         point = {
             "local_date": local_date,
@@ -572,6 +592,7 @@ def heating_response_profile(
                 and outdoor_coverage >= minimum_temperature_coverage
             ),
             "heating_electricity_kwh": heating,
+            "supported_heating_subtotal_kwh": sum(supported_subtotals) if supported_subtotals else None,
             "heat_pump_heating_kwh": (
                 None if heating is None else sum(
                     float(item.get("confirmed_heating_kwh", 0) or 0)
