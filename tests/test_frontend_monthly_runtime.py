@@ -877,3 +877,9 @@ process.stdout.write(JSON.stringify(panel.kpis()));
 """, {})
     rows={row[1]:row for row in json.loads(output)}
     assert rows['Heating + DHW'][5] is None
+
+def test_house_estimated_heating_missing_is_not_treated_as_zero():
+    output=run_panel(r"""
+panel.historySummary={energy:{confirmed_heat_pump_heating_kwh:1,assumed_heat_pump_heating_kwh:0,known_confirmed_heat_pump_heating_kwh:1,known_assumed_heat_pump_heating_kwh:0,estimated_heat_pump_heating_kwh:null,equipment:[]}};panel.v02Report={};panel.selectedPeriod={};process.stdout.write(panel.wholeHouseEnergyCard());
+""", {})
+    assert 'Ecodan space heating</td><td><span class="missing">Unavailable</span>' in output
