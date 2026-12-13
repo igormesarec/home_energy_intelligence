@@ -202,6 +202,16 @@ def match_classified_electricity(
         )):
             issues.append("uncertain_allocation")
             continue
+        allocation = (record.get("allocations") or {}).get(equipment_id) or {}
+        categories = allocation.get("categories") or {}
+        try:
+            category_total = sum(float(value) for value in categories.values())
+            reconciled = abs(float(device["meter_kwh"]) - category_total) < 1e-7
+        except (TypeError, ValueError, OverflowError):
+            reconciled = False
+        if not reconciled:
+            issues.append("unreconciled_allocation")
+            continue
         confirmed = float(device.get("known_confirmed_heating_kwh") or 0)
         assumed = float(device.get("known_assumed_heating_kwh") or 0)
         confirmed_heating += confirmed

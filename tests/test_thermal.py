@@ -154,3 +154,12 @@ def test_estimated_or_unknown_electricity_cannot_create_measured_interval_cop():
         assert result['exact_match'] is False
         assert result['heating_electricity_kwh'] is None
         assert result['dhw_electricity_kwh'] is None
+
+def test_missing_residual_does_not_hide_unreconciled_interval():
+    start = datetime(2026, 12, 11, tzinfo=UTC)
+    record = hourly(start, heat=1, dhw=1)
+    record['allocations']['hp-main']['meter_kwh'] = 3
+    result = match_classified_electricity({'ecodan_equipment_id':'hp-main','start_utc':start.isoformat(),
+        'end_utc':(start+timedelta(hours=1)).isoformat()}, [record],
+        [{'equipment_id':'hp-main','kind':'heat_pump','enabled':True}])
+    assert result['exact_match'] is False
