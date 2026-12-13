@@ -853,3 +853,27 @@ panel.historySummary={energy:{equipment:[{equipment_id:'hp',display_name:'Heat p
     assert 'estimated DHW 4.00 kWh' in output
     assert 'raw unknown 2.00 kWh' in output and 'residual 0.10 kWh' in output
     assert 'outside 1% target' in output
+
+def test_operational_heating_dhw_uses_both_estimates_without_unknown_or_residual():
+    output = run_panel(r"""
+panel.historySummary={local_date:'2026-12-11',energy:{space_heating_kwh:null,dhw_kwh:null,heating_and_dhw_kwh:null,known_operational_space_heating_kwh:1.5,known_space_heating_kwh:1.5,known_operational_dhw_kwh:2,known_dhw_kwh:1,known_confirmed_heat_pump_heating_kwh:.5,known_assumed_heat_pump_heating_kwh:0,estimated_heat_pump_heating_kwh:1,unknown_kwh:2.5,equipment:[{equipment_id:'hp',kind:'heat_pump',known_confirmed_heating_kwh:.5,known_estimated_hp_heating_kwh:1,known_dhw_kwh:1,known_estimated_dhw_kwh:1,residual_kwh:0}]},allocations:{hp:{categories:{confirmed_heating:.5,heating_estimated:1,dhw:1,dhw_estimated:1,unknown:2.5}}}};panel.v02Report={};panel.selectedPeriod={};
+process.stdout.write(JSON.stringify({kpis:panel.kpis(),history:panel.recentTable([panel.historySummary]),house:panel.wholeHouseEnergyCard()}));
+""", {})
+    data=json.loads(output)
+    rows={row[1]:row for row in data['kpis']}
+    assert rows['Heating Electricity'][5] == 1.5
+    assert rows['DHW Electricity'][5] == 2
+    assert rows['Heating + DHW'][2] is None
+    assert rows['Heating + DHW'][5] == 3.5
+    assert '3.5 kWh' in data['history'] and 'known subtotal' in data['history']
+    assert 'estimated DHW 1.00 kWh' in data['house']
+    assert 'raw unknown 2.50 kWh' in data['house']
+
+
+def test_operational_combined_subtotal_stays_unavailable_if_component_missing():
+    output=run_panel(r"""
+panel.historySummary={energy:{known_operational_space_heating_kwh:1.5,known_operational_dhw_kwh:null}};
+process.stdout.write(JSON.stringify(panel.kpis()));
+""", {})
+    rows={row[1]:row for row in json.loads(output)}
+    assert rows['Heating + DHW'][5] is None
