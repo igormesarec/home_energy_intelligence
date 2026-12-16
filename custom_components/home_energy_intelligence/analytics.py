@@ -204,17 +204,19 @@ def canonical_energy(
             hp_estimated = _category(allocation, ("heating_estimated",))
             dhw_estimated = _category(allocation, ("dhw_estimated",))
             cooling = _category(allocation, ("cooling",))
-            idle = _category(allocation, ("idle",))
+            idle = _category(allocation, ("idle", "idle_estimated"))
             other = 0.0
             unknown = _category(allocation, ("unknown",))
             selected = estimated = 0.0
-            selected_cooling = estimated_cooling = 0.0
+            selected_cooling = 0.0
+            estimated_cooling = _category(allocation, ("cooling_estimated",))
             totals["confirmed_heat_pump_heating_kwh"] += confirmed
             totals["assumed_heat_pump_heating_kwh"] += assumed
             totals["estimated_heat_pump_heating_kwh"] += hp_estimated
             totals["estimated_dhw_kwh"] += dhw_estimated
             totals["dhw_kwh"] += dhw
             totals["confirmed_cooling_kwh"] += cooling
+            totals["estimated_cooling_kwh"] += estimated_cooling
             totals["idle_kwh"] += idle
             totals["unknown_kwh"] += unknown
         else:
@@ -242,6 +244,7 @@ def canonical_energy(
             residual = _number(allocation.get("residual_kwh"))
         residual_evidence += residual or 0.0
         device_complete = meter is not None
+        mode_estimates = _category(allocation, ("heating_estimated", "dhw_estimated", "cooling_estimated", "idle_estimated")) if kind == "heat_pump" else 0.0
         device_coverage = _classification_coverage(allocation)
         classification_complete = (
             device_complete
@@ -255,6 +258,7 @@ def canonical_energy(
             "known_assumed_heating_kwh": assumed if kind == "heat_pump" else 0.0,
             "known_estimated_hp_heating_kwh": hp_estimated if kind == "heat_pump" else 0.0,
             "known_estimated_dhw_kwh": dhw_estimated if kind == "heat_pump" else 0.0,
+            "mode_estimated_kwh": mode_estimates,
             "operational_reconciliation": allocation.get("operational_reconciliation"),
             "known_selected_heating_kwh": selected,
             "known_estimated_heating_kwh": estimated,
@@ -316,6 +320,7 @@ def canonical_energy(
         + totals["estimated_ac_heating_kwh"]
     )
     known_dhw = totals["dhw_kwh"]
+    known_estimated_dhw = totals["estimated_dhw_kwh"]
     known_cooling = (
         totals["confirmed_cooling_kwh"] + totals["selected_cooling_kwh"]
         + totals["estimated_cooling_kwh"]
@@ -351,20 +356,23 @@ def canonical_energy(
         return meter is not None and all(_number(v) is not None and isfinite(float(v)) for v in values) and abs(meter - sum(float(v) for v in values)) < 1e-9
     no_residuals = all(reconciled(item) for item in breakdown)
     hp_no_residuals = all(reconciled(item) for item in breakdown if item.get("kind") == "heat_pump")
-    heating_complete = operational_heating_complete and totals["assumed_heat_pump_heating_kwh"] == 0 and totals["estimated_heat_pump_heating_kwh"] == 0 and totals["estimated_dhw_kwh"] == 0 and totals["unknown_kwh"] == 0 and no_residuals
-    dhw_complete = (heat_pump_complete and totals["assumed_heat_pump_heating_kwh"] == 0 and totals["estimated_heat_pump_heating_kwh"] == 0 and totals["estimated_dhw_kwh"] == 0 and hp_no_residuals
+    no_mode_estimates = all(not item.get("mode_estimated_kwh") for item in breakdown)
+    heating_complete = operational_heating_complete and totals["assumed_heat_pump_heating_kwh"] == 0 and no_mode_estimates and totals["unknown_kwh"] == 0 and no_residuals
+    dhw_complete = (heat_pump_complete and totals["assumed_heat_pump_heating_kwh"] == 0 and no_mode_estimates and hp_no_residuals
                     and not any(float(item.get("unknown_kwh") or 0) for item in breakdown
                                 if item.get("kind") == "heat_pump"))
-    cooling_complete = heat_pump_complete and ac_complete
+    cooling_complete = heat_pump_complete and ac_complete and no_mode_estimates and totals["unknown_kwh"] == 0 and no_residuals
     category_requirements = {
         "confirmed_heat_pump_heating_kwh": heat_pump_complete,
         "assumed_heat_pump_heating_kwh": heat_pump_complete,
+        "estimated_heat_pump_heating_kwh": heat_pump_complete,
+        "estimated_dhw_kwh": heat_pump_complete,
         "confirmed_ac_heating_kwh": ac_complete,
         "selected_ac_heating_kwh": ac_complete,
         "estimated_ac_heating_kwh": ac_complete,
         "confirmed_cooling_kwh": cooling_complete,
         "selected_cooling_kwh": ac_complete,
-        "estimated_cooling_kwh": ac_complete,
+        "estimated_cooling_kwh": cooling_complete,
         "other_hvac_kwh": ac_complete,
     }
     for key, is_complete in category_requirements.items():
@@ -376,7 +384,7 @@ def canonical_energy(
             known_space_heating if known_heating_evidence else None
         ),
         "known_dhw_kwh": known_dhw if known_dhw_evidence else None,
-        "known_operational_dhw_kwh": (known_dhw + totals["estimated_dhw_kwh"]) if known_dhw_evidence or totals["estimated_dhw_kwh"] > 0 else None,
+        "known_operational_dhw_kwh": (known_dhw + known_estimated_dhw) if known_dhw_evidence or known_estimated_dhw > 0 else None,
         "known_cooling_kwh": known_cooling if known_cooling_evidence else None,
         "known_idle_kwh": known_idle if known_meter_evidence else None,
         "known_other_hvac_kwh": (
@@ -409,7 +417,7 @@ def canonical_energy(
                  "provisional_through_cutoff" if net_full else "partial_matched_subtotal")
     other_household = _number(record.get("non_hvac_kwh"))
     classified_hvac = (
-        known_space_heating + known_dhw + totals["estimated_dhw_kwh"] + known_cooling
+        known_space_heating + known_dhw + known_estimated_dhw + known_cooling
         + known_idle + known_other_hvac + totals["unknown_kwh"]
     )
     discrepancy = None if not allocation_complete else known_hvac_meter - classified_hvac

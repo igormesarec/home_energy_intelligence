@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from functools import partial
+import json
 import logging
 from typing import Any
 
@@ -32,6 +33,35 @@ class RecorderReader:
 
     def __init__(self, hass) -> None:
         self.hass = hass
+
+    async def async_last_mode_before(self, entity_ids: list[str], start: datetime) -> dict[str, StateSample]:
+        """Return the actual latest stored row per entity, including unavailable rows."""
+        if not entity_ids:
+            return {}
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.db_schema import States, StatesMeta, StateAttributes
+        from homeassistant.components.recorder.util import session_scope
+        from sqlalchemy import select
+
+        def read():
+            result = {}
+            with session_scope(hass=self.hass, read_only=True) as session:
+                for entity in sorted(set(entity_ids)):
+                    query = (select(States.state, States.last_updated_ts, StateAttributes.shared_attrs)
+                             .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+                             .outerjoin(StateAttributes, States.attributes_id == StateAttributes.attributes_id)
+                             .where(StatesMeta.entity_id == entity, States.last_updated_ts <= start.timestamp())
+                             .order_by(States.last_updated_ts.desc(), States.state_id.desc()).limit(1))
+                    row = session.execute(query).first()
+                    if row and row[1] is not None:
+                        try:
+                            attrs = json.loads(row[2]) if row[2] else {}
+                        except (TypeError, ValueError):
+                            attrs = {}
+                        result[entity] = StateSample(datetime.fromtimestamp(row[1], UTC), str(row[0] or "unavailable"), attrs)
+            return result
+
+        return await get_instance(self.hass).async_add_executor_job(read)
 
     async def async_history(self, entity_ids: list[str], start: datetime,
                             end: datetime) -> dict[str, list[Any]]:

@@ -198,7 +198,7 @@ def match_classified_electricity(
             issues.append("classification_incomplete")
             continue
         if any(float(device.get(key) or 0) != 0 for key in (
-            "known_estimated_hp_heating_kwh", "known_estimated_dhw_kwh", "unknown_kwh", "residual_kwh"
+            "mode_estimated_kwh", "known_estimated_hp_heating_kwh", "known_estimated_dhw_kwh", "unknown_kwh", "residual_kwh"
         )):
             issues.append("uncertain_allocation")
             continue

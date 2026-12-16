@@ -241,18 +241,19 @@ def _v02_daily_curves(records, equipment, outdoor_source_id, floor_area_m2):
                         and not float(categories.get("unknown") or 0)
                         and abs(float(allocation.get("residual_kwh") or 0)) < 0.000001)
             if item.get("kind") == "heat_pump":
-                resolved = resolved and not float(item.get("known_assumed_heating_kwh") or 0)
+                resolved = resolved and not float(item.get("known_assumed_heating_kwh") or 0) and not float(item.get("mode_estimated_kwh") or 0)
                 value = sum(float(item.get(key) or 0) for key in (
-                    "known_confirmed_heating_kwh", "known_assumed_heating_kwh",
+                    "known_confirmed_heating_kwh", "known_assumed_heating_kwh", "known_estimated_hp_heating_kwh",
                 ))
                 heat_pumps.append({"equipment_id": item.get("equipment_id"),
                                    "display_name": item.get("display_name"),
-                                   "electricity_kwh": value if available and (resolved or value > 0 or any(key in categories for key in ("heating", "confirmed_heating", "heating_assumed"))) else None,
+                                   "electricity_kwh": value if available and (resolved or value > 0 or any(key in categories for key in ("heating", "confirmed_heating", "heating_assumed", "heating_estimated"))) else None,
                                    "quality": item.get("quality"), "coverage_percent": item.get("coverage_percent"),
                                    "classification_complete": item.get("classification_complete"),
                                    "heating_evidence_complete": resolved,
                                    "confirmed_kwh": item.get("known_confirmed_heating_kwh"),
-                                   "assumed_kwh": item.get("known_assumed_heating_kwh")})
+                                   "assumed_kwh": item.get("known_assumed_heating_kwh"),
+                                   "estimated_kwh": item.get("known_estimated_hp_heating_kwh")})
             elif item.get("kind") == "air_conditioner":
                 heating = sum(float(item.get(key) or 0) for key in (
                     "known_confirmed_heating_kwh", "known_selected_heating_kwh",
@@ -1617,11 +1618,11 @@ async def ws_csv(hass, connection, msg):
     equipment = _equipment(coordinator)
     output = io.StringIO()
     fields = ["date", "household_kwh", "confirmed_heat_pump_heating_kwh",
-              "assumed_heat_pump_heating_kwh", "confirmed_ac_heating_kwh",
+              "assumed_heat_pump_heating_kwh", "estimated_heat_pump_heating_kwh", "estimated_dhw_kwh", "confirmed_ac_heating_kwh",
               "selected_ac_heating_kwh", "estimated_ac_heating_kwh", "space_heating_kwh",
               "dhw_kwh", "heating_and_dhw_kwh", "cooling_kwh",
               "idle_kwh", "other_hvac_kwh", "other_household_kwh", "unknown_kwh",
-              "unallocated_discrepancy_kwh", "known_space_heating_kwh", "known_dhw_kwh",
+              "unallocated_discrepancy_kwh", "known_space_heating_kwh", "known_dhw_kwh", "known_operational_space_heating_kwh", "known_operational_dhw_kwh",
               "known_cooling_kwh", "known_idle_kwh", "known_other_hvac_kwh",
               "pv_kwh", "import_kwh", "export_kwh", "net_grid_balance_kwh",
               "net_grid_balance_quality", "net_grid_balance_cutoff_utc",
