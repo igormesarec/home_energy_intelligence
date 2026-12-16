@@ -345,3 +345,34 @@ def test_v2_power_gaps_are_independent_from_mode_and_energy():
     assert quality["unresolved_evidence"]["power_gap_energy_kwh"] is None
     assert quality["mode_evidence"]["seconds_by_confidence"]["boundary_age_unknown"] == pytest.approx(21600)
     assert replay["current_rules"]["meter_kwh"] == 6
+
+@pytest.mark.asyncio
+async def test_last_mode_before_restart_preserves_unavailable_and_original_timestamp(monkeypatch):
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from homeassistant.components import recorder as ha_recorder
+    from homeassistant.components.recorder import util
+    from custom_components.home_energy_intelligence.recorder import RecorderReader
+    db = create_engine('sqlite://')
+    with db.begin() as conn:
+        conn.execute(text('CREATE TABLE states_meta (metadata_id INTEGER PRIMARY KEY, entity_id TEXT)'))
+        conn.execute(text('CREATE TABLE state_attributes (attributes_id INTEGER PRIMARY KEY, shared_attrs TEXT)'))
+        conn.execute(text('CREATE TABLE states (state_id INTEGER PRIMARY KEY, metadata_id INTEGER, state TEXT, last_updated_ts FLOAT, attributes_id INTEGER)'))
+        conn.execute(text("INSERT INTO states_meta VALUES (1, 'sensor.mode')"))
+        conn.execute(text("INSERT INTO states VALUES (1,1,'heating_zones',:t,NULL)"), {'t': START.timestamp()-72*3600})
+        conn.execute(text("INSERT INTO states VALUES (2,1,'unavailable',:t,NULL)"), {'t': START.timestamp()-3600})
+    session=Session(db)
+    @contextmanager
+    def readonly_session(**kwargs):
+        assert kwargs['read_only'] is True
+        yield session
+    async def executor(fn, *args): return fn(*args)
+    monkeypatch.setattr(ha_recorder,'get_instance',lambda hass: SimpleNamespace(async_add_executor_job=executor))
+    monkeypatch.setattr(util,'session_scope',readonly_session)
+    reader=RecorderReader(SimpleNamespace())
+    prior=await reader.async_last_mode_before(['sensor.mode'],START)
+    assert prior['sensor.mode'].state == 'unavailable'
+    assert prior['sensor.mode'].timestamp == START-timedelta(hours=1)
+    assert await reader.async_last_mode_before(['sensor.missing'],START) == {}
+    session.close()

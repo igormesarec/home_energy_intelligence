@@ -209,3 +209,13 @@ def test_estimator_activation_is_forward_only_and_disabled_by_default():
     assert new['categories']['unknown'] == pytest.approx(.5)
     assert new['meter_kwh'] == pytest.approx(1)
     assert new['operational_reconciliation']['within_target'] is True
+
+def test_continuous_legionella_preserves_dhw_category():
+    day = date(2026, 12, 12); start, _ = local_day_bounds(day, 'Europe/Ljubljana'); end=start+timedelta(hours=1)
+    source=DailyInput(devices={'hp':DeviceHistory(kind='heat_pump',state_map={},
+        mode=[StateSample(start-timedelta(hours=3),'legionella_prevention')],
+        power=[NumericSample(start,1000),NumericSample(end,1000)],
+        counter=[NumericSample(start,0),NumericSample(end,1)])},site_counters={},temperatures={})
+    hp=DailyAggregator('Europe/Ljubljana',continuous_ecodan_since=start,maximum_power_gap=timedelta(hours=1)).aggregate_range(day,start,end,source).allocations['hp']
+    assert hp['categories']['dhw_estimated'] == pytest.approx(1)
+    assert hp['residual_kwh'] == pytest.approx(0)

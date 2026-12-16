@@ -528,6 +528,7 @@ class HomeEnergyCoordinator:
     def _aggregator(self) -> DailyAggregator:
         freshness_minutes = int(self.config.get(CONF_TEMPERATURE_FRESHNESS_MINUTES, 0))
         estimator_since = self._operational_estimator_since()
+        continuous_since = self._continuous_ecodan_since()
         return DailyAggregator(
             self.timezone,
             cycle_hours=int(self.config.get(CONF_CYCLE_HOURS, 6)),
@@ -537,6 +538,7 @@ class HomeEnergyCoordinator:
             mode_freshness=timedelta(minutes=int(self.config.get("historical_mode_freshness_minutes", 60))),
             estimated_mode_maximum_age=timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120))) if estimator_since else None,
             operational_estimator_since=estimator_since,
+            continuous_ecodan_since=continuous_since,
             maximum_power_gap=timedelta(
                 minutes=int(self.config.get("maximum_power_gap_minutes", 30))
             ),
@@ -552,6 +554,15 @@ class HomeEnergyCoordinator:
             return None
         try:
             since = datetime.fromisoformat(self.config["operational_estimator_since"])
+            return since.astimezone(UTC) if since.tzinfo else None
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _continuous_ecodan_since(self):
+        if not self.config.get("continuous_ecodan_allocation"):
+            return None
+        try:
+            since = datetime.fromisoformat(self.config["continuous_ecodan_since"])
             return since.astimezone(UTC) if since.tzinfo else None
         except (KeyError, TypeError, ValueError):
             return None
@@ -1497,9 +1508,11 @@ class HomeEnergyCoordinator:
             changed = 0
             for device, history in source.devices.items():
                 estimator_since = self._operational_estimator_since()
-                estimate = history.kind == "heat_pump" and estimator_since is not None and start >= estimator_since
+                continuous_since = self._continuous_ecodan_since()
+                continuous = history.kind == "heat_pump" and continuous_since is not None and start >= continuous_since
+                estimate = continuous or (history.kind == "heat_pump" and estimator_since is not None and start >= estimator_since)
                 classifier = configurable_classifier(
-                    history.state_map, kind=history.kind,
+                    ({"legionella_prevention": "dhw", **history.state_map} if continuous else history.state_map), kind=history.kind,
                     state_attribute=history.state_attribute,
                     seasonal_fallback=bool(self.config.get(CONF_SEASONAL_FALLBACK, False)),
                     selected_heat_only=(history.kind == "heat_pump" and not history.state_attribute
@@ -1511,7 +1524,8 @@ class HomeEnergyCoordinator:
                     classifier=classifier,
                     maximum_power_gap=timedelta(minutes=int(self.config.get("maximum_power_gap_minutes", 30))),
                     maximum_mode_gap=timedelta(minutes=60 if estimate else int(self.config.get("historical_mode_freshness_minutes", 60))) if history.kind == "heat_pump" else None,
-                    estimated_mode_maximum_age=timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120))) if estimate else None,
+                    estimated_mode_maximum_age=timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120))) if estimate and not continuous else None,
+                    continuous_mode=continuous,
                     reconciliation_tolerance_kwh=0 if estimate else 0.05,
                     assume_missing_mode=history.kind == "heat_pump",
                     boundary_mode_unverified=history.kind == "heat_pump",
@@ -1868,16 +1882,21 @@ class HomeEnergyCoordinator:
         history = await self.reader.async_history(sorted(set(entity_ids)), start, end)
         prior_modes = {}
         estimator_since = self._operational_estimator_since()
-        if estimator_since is not None and start >= estimator_since and not strict_sources:
+        continuous_since = self._continuous_ecodan_since()
+        continuous = continuous_since is not None and start >= continuous_since
+        if (continuous or (estimator_since is not None and start >= estimator_since)) and not strict_sources:
             mode_entities = sorted({item.state_entity for item in equipment if item.kind == "heat_pump" and item.state_entity})
             if mode_entities:
-                lookback = start - timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120)))
                 try:
-                    before = await self.reader.async_history_limited(mode_entities, lookback, start, 20000)
-                    for entity in mode_entities:
-                        observations = [sample for sample in states_to_modes(before.get(entity, [])) if lookback < sample.timestamp < start]
-                        if observations:
-                            prior_modes[entity] = max(observations, key=lambda sample: sample.timestamp)
+                    if continuous:
+                        prior_modes = await self.reader.async_last_mode_before(mode_entities, start)
+                    else:
+                        lookback = start - timedelta(minutes=int(self.config.get("operational_mode_carry_minutes", 120)))
+                        before = await self.reader.async_history_limited(mode_entities, lookback, start, 20000)
+                        for entity in mode_entities:
+                            observations = [sample for sample in states_to_modes(before.get(entity, [])) if lookback < sample.timestamp < start]
+                            if observations:
+                                prior_modes[entity] = max(observations, key=lambda sample: sample.timestamp)
                 except Exception:
                     _LOGGER.warning("Operational estimator preceding mode evidence unavailable", exc_info=True)
 
@@ -2102,12 +2121,18 @@ class HomeEnergyCoordinator:
         for item in equipment:
             modes = states_to_modes(history.get(item.state_entity, [])) if item.state_entity else []
             prior = prior_modes.get(item.state_entity)
+            if continuous and not prior and modes and modes[0].timestamp == start:
+                # Recorder's generated boundary value is not proof of a retained prior row.
+                modes = modes[1:]
             if prior:
                 attribute = item.state_attribute
                 def mode_value(sample):
                     return sample.attributes.get(attribute) if attribute else sample.state
                 if modes and modes[0].timestamp == start and mode_value(modes[0]) == mode_value(prior):
                     modes = modes[1:]
+                elif continuous and modes and modes[0].timestamp == start and prior.timestamp < start:
+                    # Conflicting generated boundary and actual preceding row cannot prove a transition.
+                    modes[0] = StateSample(start, "unknown", {})
                 modes.insert(0, prior)
             devices[item.equipment_id] = DeviceHistory(
                 counter=await numeric(f"equipment.{item.equipment_id}.energy", item.energy_entity,

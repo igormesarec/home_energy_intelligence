@@ -53,7 +53,8 @@ class DailyAggregator:
                  historical_trace: dict[str, list[dict]] | None = None,
                  mode_freshness: timedelta = timedelta(minutes=60),
                  estimated_mode_maximum_age: timedelta | None = None,
-                 operational_estimator_since: datetime | None = None) -> None:
+                 operational_estimator_since: datetime | None = None,
+                 continuous_ecodan_since: datetime | None = None) -> None:
         self.timezone = timezone
         self.cycle_hours = cycle_hours
         self.temperature_freshness = temperature_freshness
@@ -66,6 +67,7 @@ class DailyAggregator:
         self.mode_freshness = mode_freshness
         self.estimated_mode_maximum_age = estimated_mode_maximum_age
         self.operational_estimator_since = operational_estimator_since
+        self.continuous_ecodan_since = continuous_ecodan_since
 
     def aggregate(self, day: date, source: DailyInput) -> DailyRecord:
         start, end = local_day_bounds(day, self.timezone)
@@ -107,6 +109,12 @@ class DailyAggregator:
                 selected_heat_only=(not self.strict_historical and history.kind == "heat_pump" and not history.state_attribute
                                     and str(history.provenance.get("state_entity") or "").startswith("climate.")),
             )
+            continuous_classifier = configurable_classifier(
+                {"legionella_prevention": "dhw", **history.state_map}, kind=history.kind,
+                state_attribute=history.state_attribute, seasonal_fallback=self.seasonal_fallback,
+                selected_heat_only=(history.kind == "heat_pump" and not history.state_attribute
+                                    and str(history.provenance.get("state_entity") or "").startswith("climate.")),
+            ) if history.kind == "heat_pump" else classifier
             stored = {
                 (item.get("interval_start_utc"), item.get("interval_end_utc")): item
                 for item in source.checkpoints.get(device, [])
@@ -131,6 +139,7 @@ class DailyAggregator:
                     interval_rejected = int(checkpoint.get("rejected_count", 0))
                     interval_quality = str(checkpoint.get("quality", "missing"))
                 else:
+                    continuous = history.kind == "heat_pump" and self.continuous_ecodan_since is not None and interval_start >= self.continuous_ecodan_since
                     result = (allocate_historical_counter_increments(
                         start=interval_start, end=interval_end, mode_samples=history.mode,
                         counter_samples=history.counter, classifier=classifier,
@@ -143,12 +152,13 @@ class DailyAggregator:
                         mode_samples=history.mode,
                         power_samples=history.power,
                         counter_samples=history.counter,
-                        classifier=classifier,
+                        classifier=continuous_classifier if continuous else classifier,
                         maximum_power_gap=self.maximum_power_gap,
                         maximum_counter_delta_kwh=self.maximum_counter_delta_kwh,
-                        maximum_mode_gap=(timedelta(minutes=60) if self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since else self.mode_freshness) if history.kind == "heat_pump" else None,
-                        estimated_mode_maximum_age=(self.estimated_mode_maximum_age if history.kind == "heat_pump" and self.operational_estimator_since and interval_start >= self.operational_estimator_since else None),
-                        reconciliation_tolerance_kwh=(0 if history.kind == "heat_pump" and self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since else 0.05),
+                        maximum_mode_gap=(timedelta(minutes=60) if continuous or (self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since) else self.mode_freshness) if history.kind == "heat_pump" else None,
+                        estimated_mode_maximum_age=(self.estimated_mode_maximum_age if not continuous and history.kind == "heat_pump" and self.operational_estimator_since and interval_start >= self.operational_estimator_since else None),
+                        continuous_mode=continuous,
+                        reconciliation_tolerance_kwh=(0 if continuous or (history.kind == "heat_pump" and self.estimated_mode_maximum_age and self.operational_estimator_since and interval_start >= self.operational_estimator_since) else 0.05),
                         assume_missing_mode=history.kind == "heat_pump",
                         boundary_mode_unverified=history.kind == "heat_pump",
                     ))
@@ -259,7 +269,7 @@ class DailyAggregator:
                     "residual_kwh": residual if residual_known else None,
                     "target_fraction": 0.01, "minimum_tolerance_kwh": 0.001,
                     "within_target": (abs(residual) <= max(0.001, abs(meter_value) * 0.01)) if residual_known and meter_value is not None else None,
-                } if history.kind == "heat_pump" and self.estimated_mode_maximum_age and self.operational_estimator_since and start >= self.operational_estimator_since else None),
+                } if history.kind == "heat_pump" and ((self.continuous_ecodan_since and start >= self.continuous_ecodan_since) or (self.estimated_mode_maximum_age and self.operational_estimator_since and start >= self.operational_estimator_since)) else None),
                 "classification_coverage_seconds": covered,
                 "classification_expected_seconds": elapsed_seconds(start, end),
                 "reported_heating_kwh": None if meter_value is None else (

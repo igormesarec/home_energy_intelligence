@@ -159,7 +159,7 @@ def test_energy_split_exposes_other_hvac_unallocated_and_signed_discrepancy():
     source = (INTEGRATION / "frontend" / "hei-panel.js").read_text(encoding="utf-8")
     assert "known_other_hvac_kwh" in source
     assert "Other HVAC (fan/dry)" in source
-    assert "Unallocated" in source
+    assert "Unclassified HVAC electricity" in source
     assert "Δ discrepancy (signed)" in source
 
 
@@ -281,3 +281,9 @@ def test_quality_ui_exposes_independent_derived_layers_and_legacy_provenance():
     assert 'temperatureLayer("outdoor")' in source
     assert "derived_from_independent_coverage_layers_v2" in analytics
     assert "stored_quality_provenance" in analytics
+
+def test_history_csv_exports_provisional_heating_dhw_and_unclassified_separately():
+    source = (ROOT / 'custom_components/home_energy_intelligence/websocket.py').read_text(encoding='utf-8')
+    handler = source[source.index('async def ws_csv'):source.index('async def ws_settings')]
+    for key in ('estimated_heat_pump_heating_kwh', 'estimated_dhw_kwh', 'unknown_kwh', 'unallocated_discrepancy_kwh', 'known_operational_space_heating_kwh', 'known_operational_dhw_kwh'):
+        assert key in handler

@@ -420,7 +420,7 @@ def build_rolling_month_report(
         assumed_value = float(assumed or 0)
         uncertain_electricity = any(
             any(float((allocation.get("categories") or {}).get(key) or 0) != 0
-                for key in ("heating_estimated", "dhw_estimated", "unknown"))
+                for key in ("heating_estimated", "dhw_estimated", "idle_estimated", "cooling_estimated", "unknown"))
             or float(allocation.get("residual_kwh") or 0) != 0
             for record in records for equipment_id, allocation in (record.get("allocations") or {}).items()
             if str(equipment_id) in heat_pump_ids and isinstance(allocation, dict)

@@ -168,6 +168,7 @@ def allocate_interval(
     assume_missing_mode: bool = False,
     boundary_mode_unverified: bool = False,
     estimated_mode_maximum_age: timedelta | None = None,
+    continuous_mode: bool = False,
 ) -> AllocationResult:
     """Allocate energy by transitions, retaining any reconciliation residual."""
     period_seconds = elapsed_seconds(start, end)
@@ -212,21 +213,21 @@ def allocate_interval(
         unreliable_mode = (mode is None or str(mode.state).lower() in {"unknown", "unavailable", "none", ""}
             or (maximum_mode_gap is not None and segment_start - mode.timestamp >= maximum_mode_gap)
             or (boundary_mode_unverified and mode.timestamp == start))
-        if estimated_mode_maximum_age is not None:
+        if estimated_mode_maximum_age is not None or continuous_mode:
             mapped = classifier(mode) if mode is not None else "unknown"
             boundary_unknown = mode is not None and boundary_mode_unverified and mode.timestamp == start
             unavailable = mode is None or str(mode.state).lower() in {"unknown", "unavailable", "none", ""}
-            too_old = mode is not None and segment_start - mode.timestamp >= estimated_mode_maximum_age
-            if unavailable or boundary_unknown or too_old:
+            too_old = estimated_mode_maximum_age is not None and mode is not None and segment_start - mode.timestamp >= estimated_mode_maximum_age
+            if unavailable or (boundary_unknown and not continuous_mode) or too_old:
                 category = "unknown"
-            elif unreliable_mode:
-                category = {"confirmed_heating": "heating_estimated", "dhw": "dhw_estimated"}.get(mapped, "unknown")
+            elif unreliable_mode or boundary_unknown:
+                category = {"confirmed_heating": "heating_estimated", "dhw": "dhw_estimated", "idle": "idle_estimated", "cooling": "cooling_estimated"}.get(mapped, "unknown")
             else:
                 category = mapped if mapped in {"confirmed_heating", "dhw", "cooling", "idle"} else "unknown"
         else:
             category = "heating_assumed" if assume_missing_mode and unreliable_mode else classifier(mode)
         energy = power.value * seconds / 3_600_000
-        if assume_missing_mode and unreliable_mode and estimated_mode_maximum_age is None:
+        if assume_missing_mode and unreliable_mode and estimated_mode_maximum_age is None and not continuous_mode:
             reason = ("missing_mode" if mode is None else
                       "unavailable_mode" if str(mode.state).lower() in {"unknown", "unavailable", "none", ""} else
                       "boundary_timestamp_unverified" if boundary_mode_unverified and mode.timestamp == start else "expired_mode")
@@ -262,7 +263,7 @@ def allocate_interval(
     uncertain_categories = {
         "heating_assumed", "unknown", "heating_selected", "cooling_selected",
         "heating_estimated", "cooling_estimated",
-        "dhw_estimated",
+        "dhw_estimated", "idle_estimated",
     }
     if quality == "good" and uncertain_categories.intersection(allocations):
         quality = "uncertain"

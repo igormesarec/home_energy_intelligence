@@ -1073,3 +1073,11 @@ def test_estimated_heat_and_dhw_are_not_promoted_to_canonical_totals():
     assert energy['known_operational_space_heating_kwh'] == pytest.approx(2)
     assert energy['known_operational_dhw_kwh'] == pytest.approx(1.5)
     assert energy['unknown_kwh'] == pytest.approx(.5)
+
+def test_continuous_mode_provisional_idle_never_qualifies_as_verified_heat():
+    record = _hour(datetime(2026, 12, 12, tzinfo=UTC), 4)
+    record['allocations']['hp-a'].update({'meter_kwh': 4, 'quality': 'good', 'coverage_percent': 100,
+        'categories': {'confirmed_heating': 1, 'dhw': 1, 'idle_estimated': 2}, 'residual_kwh': 0})
+    energy = canonical_energy(record, EQUIPMENT[:1])
+    assert energy['space_heating_kwh'] is None and energy['dhw_kwh'] is None
+    assert energy['equipment'][0]['mode_estimated_kwh'] == 2

@@ -242,3 +242,71 @@ def test_operational_estimator_respects_dst_boundaries(day,hours):
     assert result.period_seconds == hours*3600
     assert sum(result.allocations_kwh.values()) + result.residual_kwh == pytest.approx(hours)
     assert result.allocations_kwh['unknown'] > 0
+
+def test_continuous_mode_heating_for_72_hours_without_expiry():
+    start = datetime(2026, 12, 12, tzinfo=UTC)
+    end = start + timedelta(hours=72)
+    result = allocate_interval(start=start, end=end,
+        mode_samples=[StateSample(start, 'heating_zones')],
+        power_samples=[NumericSample(start+timedelta(minutes=30*i),1000) for i in range(145)],
+        counter_samples=[NumericSample(start,0),NumericSample(end,72)],
+        classifier=configurable_classifier({'heating_zones':'confirmed_heating'},kind='heat_pump'),
+        maximum_mode_gap=timedelta(minutes=60),continuous_mode=True,
+        assume_missing_mode=True,reconciliation_tolerance_kwh=0)
+    assert result.allocations_kwh == pytest.approx({'confirmed_heating':1, 'heating_estimated':71})
+    assert result.residual_kwh == 0 and result.meter_kwh == 72
+
+
+def test_continuous_mode_switches_exactly_and_unavailable_interrupts():
+    start=datetime(2026,12,11,8,tzinfo=UTC); end=start+timedelta(hours=6)
+    modes=[StateSample(start-timedelta(hours=2),'heating_zones'),StateSample(start+timedelta(hours=3,minutes=10),'heating_water'),
+           StateSample(start+timedelta(hours=4,minutes=30),'heating_zones'),StateSample(start+timedelta(hours=5),'unavailable')]
+    result=allocate_interval(start=start,end=end,mode_samples=modes,
+        power_samples=[NumericSample(start+timedelta(minutes=30*i),1000) for i in range(13)],
+        counter_samples=[NumericSample(start,0),NumericSample(end,6)],
+        classifier=configurable_classifier({'heating_zones':'confirmed_heating','heating_water':'dhw'},kind='heat_pump'),
+        maximum_mode_gap=timedelta(hours=1),continuous_mode=True,assume_missing_mode=True,reconciliation_tolerance_kwh=0)
+    assert result.allocations_kwh['heating_estimated'] == pytest.approx(3+10/60)
+    assert result.allocations_kwh['dhw'] == pytest.approx(1)
+    assert result.allocations_kwh['dhw_estimated'] == pytest.approx(20/60)
+    assert result.allocations_kwh['confirmed_heating'] == pytest.approx(.5)
+    assert result.allocations_kwh['unknown'] == pytest.approx(1)
+    assert sum(result.allocations_kwh.values()) + result.residual_kwh == pytest.approx(result.meter_kwh)
+
+def test_continuous_mode_across_four_checkpoints_and_midnight():
+    start=datetime(2026,12,11,18,tzinfo=UTC)
+    results=[]
+    prior=StateSample(start-timedelta(hours=10),'heating_zones')
+    for i in range(4):
+        left=start+timedelta(hours=6*i);right=left+timedelta(hours=6)
+        result=allocate_interval(start=left,end=right,mode_samples=[prior],
+            power_samples=[NumericSample(left+timedelta(minutes=30*j),1000) for j in range(13)],
+            counter_samples=[NumericSample(left,100+6*i),NumericSample(right,106+6*i)],
+            classifier=configurable_classifier({'heating_zones':'confirmed_heating'},kind='heat_pump'),
+            maximum_mode_gap=timedelta(hours=1),continuous_mode=True,assume_missing_mode=True,
+            boundary_mode_unverified=True,reconciliation_tolerance_kwh=0)
+        results.append(result)
+    assert sum(r.allocations_kwh['heating_estimated'] for r in results) == pytest.approx(24)
+    assert all(r.residual_kwh == 0 for r in results)
+
+
+def test_continuous_no_prior_and_unavailable_then_valid():
+    start=START;end=start+timedelta(hours=3)
+    result=allocate_interval(start=start,end=end,
+        mode_samples=[StateSample(start+timedelta(hours=1),'unavailable'),StateSample(start+timedelta(hours=2),'heating_zones')],
+        power_samples=[NumericSample(start+timedelta(minutes=30*i),1000) for i in range(7)],
+        counter_samples=[NumericSample(start,0),NumericSample(end,3)],
+        classifier=configurable_classifier({'heating_zones':'confirmed_heating'},kind='heat_pump'),
+        maximum_mode_gap=timedelta(hours=1),continuous_mode=True,assume_missing_mode=True,reconciliation_tolerance_kwh=0)
+    assert result.allocations_kwh == pytest.approx({'unknown':2,'confirmed_heating':1})
+
+@pytest.mark.parametrize('day,hours', [(date(2026,3,29),23),(date(2026,10,25),25)])
+def test_continuous_mode_dst_day_remains_provisional(day,hours):
+    start,end=local_day_bounds(day,'Europe/Ljubljana')
+    result=allocate_interval(start=start,end=end,mode_samples=[StateSample(start-timedelta(days=3),'heating_water')],
+        power_samples=[NumericSample(start+timedelta(minutes=30*i),1000) for i in range(hours*2+1)],
+        counter_samples=[NumericSample(start,0),NumericSample(end,hours)],
+        classifier=configurable_classifier({'heating_water':'dhw'},kind='heat_pump'),
+        maximum_mode_gap=timedelta(hours=1),continuous_mode=True,assume_missing_mode=True,reconciliation_tolerance_kwh=0)
+    assert result.allocations_kwh == pytest.approx({'dhw_estimated':hours})
+    assert result.residual_kwh == 0
