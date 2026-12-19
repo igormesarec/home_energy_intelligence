@@ -32,7 +32,7 @@ from .configuration import (
 from .const import CONF_CYCLE_HOURS, DOMAIN
 from .checkpoint_replay import build_checkpoint_recorder_replay
 from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
-from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence
+from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence, parse_site_reconstruction
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
 from .monthly import (
@@ -63,6 +63,7 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_settings)
     websocket_api.async_register_command(hass, ws_refresh)
     websocket_api.async_register_command(hass, ws_csv)
+    websocket_api.async_register_command(hass, ws_site_reconstruction_preview)
     websocket_api.async_register_command(hass, ws_temperature_diagnostics)
     websocket_api.async_register_command(hass, ws_reprocess_temperature_history)
     websocket_api.async_register_command(hass, ws_temperature_backfill_preview)
@@ -96,6 +97,23 @@ def _coordinator(hass):
     if not entries:
         return None
     return hass.data.get(DOMAIN, {}).get(entries[0].entry_id)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_preview", vol.Required("csv"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_reconstruction_preview(hass, connection, msg):
+    """Validate estimates in memory only; never write historical evidence."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    try:
+        result = parse_site_reconstruction(msg["csv"], coordinator.timezone)
+    except (ValueError, csv.Error) as error:
+        connection.send_error(msg["id"], "invalid_reconstruction", str(error))
+        return
+    connection.send_result(msg["id"], result)
 
 
 def _equipment(coordinator):

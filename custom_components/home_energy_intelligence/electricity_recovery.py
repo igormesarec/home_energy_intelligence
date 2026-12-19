@@ -3,11 +3,85 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+import calendar
+import csv
+from decimal import Decimal, InvalidOperation
+import io
 import json
 from math import isfinite
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .timeutils import local_day_bounds
+
+
+def parse_site_reconstruction(text: str, timezone: str) -> dict[str, Any]:
+    """Validate one uploaded month as non-persistent, source-unverified estimates."""
+    if not isinstance(text, str) or len(text.encode("utf-8")) > 131072:
+        raise ValueError("CSV exceeds the 128 KiB limit")
+    reader = csv.DictReader(io.StringIO(text))
+    required = {"date", "household_indicative_kwh", "household_all_three_exact_midnight"}
+    for key in ("pv", "import", "export"):
+        required.update(f"{key}_{suffix}" for suffix in ("first_time_local", "last_time_local", "readings", "first_last_kwh", "candidate_kwh", "quality", "start_gap_min", "end_gap_min", "midnight_reading", "next_midnight_reading", "midnight_to_midnight_kwh"))
+    if not reader.fieldnames or len(reader.fieldnames) != len(set(reader.fieldnames)) or not required.issubset(reader.fieldnames):
+        raise ValueError("CSV columns are missing or duplicated")
+    zone = ZoneInfo(timezone)
+    rows = []
+    def number(value, label):
+        try:
+            result = Decimal(value)
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"Invalid {label}") from None
+        if not result.is_finite() or result < 0 or not isfinite(float(result)):
+            raise ValueError(f"Invalid {label}")
+        return result
+    for raw in reader:
+        if len(rows) >= 31 or None in raw:
+            raise ValueError("Invalid row count or unexpected columns")
+        try:
+            day = date.fromisoformat(raw["date"])
+            start, end = local_day_bounds(day, timezone)
+            values, details = {}, {}
+            for key in ("pv", "import", "export"):
+                first = datetime.fromisoformat(raw[f"{key}_first_time_local"])
+                last = datetime.fromisoformat(raw[f"{key}_last_time_local"])
+                if (first.tzinfo is None or last.tzinfo is None or not start <= first.astimezone(UTC) <= last.astimezone(UTC) < end
+                        or first.utcoffset() != first.astimezone(zone).utcoffset() or last.utcoffset() != last.astimezone(zone).utcoffset()):
+                    raise ValueError(f"Invalid {key} timestamps for {day}")
+                gaps = ((first.astimezone(UTC)-start).total_seconds()/60, (end-last.astimezone(UTC)).total_seconds()/60)
+                if any(abs(actual-float(number(raw[f"{key}_{which}_gap_min"], "gap"))) > 0.0001 for actual, which in zip(gaps, ("start", "end"), strict=True)):
+                    raise ValueError(f"Invalid {key} boundary gaps for {day}")
+                if int(raw[f"{key}_readings"]) < 2:
+                    raise ValueError(f"Insufficient {key} readings for {day}")
+                quality = raw[f"{key}_quality"]
+                if quality not in {"exact_midnight", "observed_day_partial_boundaries"}:
+                    raise ValueError(f"Invalid {key} quality for {day}")
+                candidate = number(raw[f"{key}_candidate_kwh"], "candidate")
+                basis = number(raw[f"{key}_midnight_to_midnight_kwh"] if quality == "exact_midnight" else raw[f"{key}_first_last_kwh"], "basis")
+                if candidate != basis:
+                    raise ValueError(f"Inconsistent {key} candidate for {day}")
+                if quality == "exact_midnight":
+                    delta = number(raw[f"{key}_next_midnight_reading"], "end counter") - number(raw[f"{key}_midnight_reading"], "start counter")
+                    if abs(delta-basis) > Decimal("0.0001"):
+                        raise ValueError(f"Inconsistent {key} counter difference for {day}")
+                values[key] = candidate
+                details[key] = {"value_kwh": float(candidate), "quality": quality, "first_local": first.isoformat(), "last_local": last.isoformat(), "start_gap_min": gaps[0], "end_gap_min": gaps[1], "source_entity_id": None, "source_identity_status": "not_provided", "endpoint_timestamps_verified": False}
+            household = number(raw["household_indicative_kwh"], "household")
+            if abs(values["pv"] + values["import"] - values["export"] - household) > Decimal("0.0001"):
+                raise ValueError(f"Inconsistent indicative household balance for {day}")
+            if raw["household_all_three_exact_midnight"] not in {"True", "False"}:
+                raise ValueError(f"Invalid household quality for {day}")
+            rows.append({"local_date": day.isoformat(), "sources": details, "household_indicative_kwh": float(household), "household_status": "historical_estimate_unaligned", "authoritative": False})
+        except (KeyError, TypeError, OverflowError) as error:
+            raise ValueError("Invalid reconstruction row") from error
+    if not rows:
+        raise ValueError("CSV contains no dates")
+    first = date.fromisoformat(rows[0]["local_date"])
+    expected = {f"{first.year:04d}-{first.month:02d}-{day:02d}" for day in range(1, calendar.monthrange(first.year, first.month)[1]+1)}
+    if len(rows) != len(expected) or {row["local_date"] for row in rows} != expected:
+        raise ValueError("CSV must contain every date of one calendar month exactly once")
+    rows.sort(key=lambda row: row["local_date"])
+    return {"month": first.strftime("%Y-%m"), "timezone": timezone, "rows": rows, "unit": "kWh asserted by CSV column names", "source_identity_status": "not_provided", "stored": False}
 
 
 def _interval_union(intervals):
