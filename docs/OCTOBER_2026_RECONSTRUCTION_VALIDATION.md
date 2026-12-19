@@ -1,6 +1,6 @@
 # October 2026 reconstruction file validation
 
-An administrator can select the CSV under Settings → Historical site reconstruction. The validated, non-additive estimate chart and table appear in History and House Thermal Profile for the selected period, with a separate CSV export. The preview lives only in the browser session; reload requires selecting the file again. To remove it, reload the panel. No storage, existing recovery evidence, verified totals or COP inputs are changed.
+An administrator can select the CSV under Settings → Historical site reconstruction and explicitly save or remove the estimate. The validated, non-additive estimate chart and table appear in History and House Thermal Profile for the selected period, with a separate CSV export. The saved version includes the original file SHA-256, import time and quality limitations; it reloads after restart. Removal deletes only this estimate. Existing recovery evidence, verified totals and COP inputs are unchanged.
 
 Read-only validation of `october_2026_daily_electricity_reconstruction.csv`; SHA-256 `19174e91079f2128e1d48eb3975b3a0f604c73e4b06b07abefe3843522872e4f`. The file contains 31 unique dates, October 1–31, 2026. All 93 first/last timestamp pairs, local UTC offsets, date bounds, stated minute gaps, reading counts, candidate choices, available counter differences and household arithmetic passed the checks described below. This validates internal consistency only, not the underlying raw readings.
 

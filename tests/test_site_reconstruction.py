@@ -64,3 +64,40 @@ async def test_preview_does_not_access_storage(monkeypatch):
     await inspect.unwrap(websocket.ws_site_reconstruction_preview)(None, connection, {"id": 1, "csv": reconstruction_csv()})
     assert connection.send_result.call_args.args[1]["stored"] is False
     assert coordinator.database.mock_calls == []
+
+
+def test_save_and_remove_require_admin():
+    from homeassistant.exceptions import Unauthorized
+    from custom_components.home_energy_intelligence.websocket import ws_site_reconstruction_save, ws_site_reconstruction_remove
+    for command in (ws_site_reconstruction_save, ws_site_reconstruction_remove):
+        with pytest.raises(Unauthorized):
+            command(None, SimpleNamespace(user=SimpleNamespace(is_admin=False)), {"id": 1})
+
+
+@pytest.mark.asyncio
+async def test_saved_estimate_survives_reopen_and_remove_preserves_other_records(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    from custom_components.home_energy_intelligence import websocket
+    from custom_components.home_energy_intelligence.database import EnergyDatabase
+    db = EnergyDatabase(tmp_path / "energy.sqlite3")
+    db.initialize()
+    with db.connect() as conn:
+        conn.execute("INSERT INTO model_parameters(key,value_json,updated_at) VALUES (?,?,?)", ("other", "{}", "before"))
+        before = list(conn.execute("SELECT * FROM daily_records"))
+    coordinator = SimpleNamespace(timezone="Europe/Ljubljana", database=db)
+    monkeypatch.setattr(websocket, "_coordinator", lambda _: coordinator)
+    async def executor(fn, *args): return fn(*args)
+    hass = SimpleNamespace(async_add_executor_job=executor)
+    conn = SimpleNamespace(send_result=Mock(), send_error=Mock())
+    raw = reconstruction_csv().encode()
+    await inspect.unwrap(websocket.ws_site_reconstruction_save)(hass, conn, {"id": 1, "csv_base64": base64.b64encode(raw).decode()})
+    reopened = EnergyDatabase(db.path).load_site_reconstruction()
+    assert reopened["csv_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert reopened["stored"] and reopened["contract_version"] == 1 and len(reopened["rows"]) == 31
+    assert reopened["source_quality_limitations"]
+    await inspect.unwrap(websocket.ws_site_reconstruction_remove)(hass, conn, {"id": 2})
+    assert EnergyDatabase(db.path).load_site_reconstruction() is None
+    with db.connect_readonly() as conn:
+        assert list(conn.execute("SELECT * FROM daily_records")) == before
+        assert conn.execute("SELECT value_json FROM model_parameters WHERE key='other'").fetchone()[0] == "{}"

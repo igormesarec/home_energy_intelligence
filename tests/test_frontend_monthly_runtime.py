@@ -37,6 +37,14 @@ def test_reconstruction_is_separate_and_exported_without_mutating_authoritative_
     assert 'source IDs not supplied' in result['csv'] and result['authoritative'] == 10
 
 
+def test_saved_reconstruction_loads_on_new_panel_without_affecting_history():
+    result = json.loads(run_panel(r"""
+(async()=>{panel.render=()=>{};panel.loadTemperatureTimeline=async()=>{};panel.loadV02=async()=>{};panel._hass={callWS:async msg=>({overview:{cutoff_local:'2026-10-31',equipment:[],temperature_sources:[]},history:{records:[],summary:{energy:{pv_kwh:12}},selected_period:{}},settings:{configured:true},site_reconstruction_load:{stored:true,month:'2026-10',rows:[]}}[msg.type.split('/').pop()]??null)};await panel.load();process.stdout.write(JSON.stringify({saved:panel.siteReconstruction,history:panel.historySummary}));})();
+""", {}))
+    assert result["saved"]["stored"] and result["saved"]["month"] == "2026-10"
+    assert result["history"]["energy"]["pv_kwh"] == 12
+
+
 def test_full_monthly_csv_export_ignores_checkbox_selection_and_reports_errors():
     output = run_panel(r"""
 (async()=>{
