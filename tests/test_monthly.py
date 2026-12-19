@@ -101,6 +101,9 @@ def test_september_provisional_shelly_cop_without_classification():
         day = date(2026, 9, number)
         start, end = local_day_bounds(day, "Europe/Ljubljana")
         item = daily_record(local_date=day.isoformat(), period_start=start.isoformat(), period_end=end.isoformat())
+        # Synthetic equal daily shares exercise monthly totals, not daily history.
+        item.update(household_kwh=885.799/30, pv_kwh=1268.648/30,
+                    import_kwh=513.940/30, export_kwh=896.789/30)
         item["allocations"]["hp_main"].update(meter_kwh=186.11 / 30, quality="partial", coverage_percent=0, covered_seconds=0, categories={})
         records.append(item)
     equipment = [{"equipment_id": "hp_main", "kind": "heat_pump", "enabled": True}]
@@ -111,6 +114,10 @@ def test_september_provisional_shelly_cop_without_classification():
     assert row["provisional_shelly_heating_cop"] == pytest.approx(4.45, abs=.01)
     assert row["provisional_shelly_dhw_cop"] == pytest.approx(3.63, abs=.01)
     assert row["provisional_shelly_combined_cop"] == pytest.approx(3.94, abs=.01)
+    assert row["household_electricity_kwh"] == pytest.approx(885.799)
+    assert row["pv_production_kwh"] == pytest.approx(1268.648)
+    assert row["grid_import_kwh"] == pytest.approx(513.940)
+    assert row["grid_export_kwh"] == pytest.approx(896.789)
     assert row["primary_heating_cop"] is None
     assert row["vendor_heating_cop"] == pytest.approx(309 / 72)
     assert row["ecodan_total_generated_thermal_kwh"] == 733
@@ -398,3 +405,33 @@ def test_hourly_monthly_coverage_allows_only_floating_point_roundoff(coverage, q
         timezone="Europe/Ljubljana", end_month="2026-01", count=1)["rows"][0]
     assert row["cutoff_match"] is cutoff_match
     assert (row["primary_heating_cop"] is not None) is primary_available
+
+def test_november_final_vendor_and_provisional_cop_preserve_incomplete_primary_evidence():
+    """Synthetic daily inputs preserve the supplied controller and meter totals."""
+    from copy import deepcopy
+    from custom_components.home_energy_intelligence.timeutils import local_day_bounds
+    entry = normalize_monthly_snapshot(snapshot(
+        report_month='2026-11', cutoff_local_date='2026-12-01', cutoff_local_time='00:00',
+        cutoff_certainty='exact', status='final', heating_thermal_kwh=3174,
+        dhw_thermal_kwh=377, vendor_combined_thermal_kwh=3551,
+        vendor_heating_electricity_kwh=773, vendor_dhw_electricity_kwh=129,
+        vendor_combined_electricity_kwh=903,
+    ), 'Europe/Ljubljana')
+    entry['id']=1
+    records=[]
+    for number in range(1,31):
+        day=date(2026,11,number); start,end=local_day_bounds(day,'Europe/Ljubljana')
+        row=daily_record(local_date=day.isoformat(),period_start=start.isoformat(),period_end=end.isoformat())
+        row['allocations']['hp_main'].update(meter_kwh=871.78074/30,quality='partial',
+            coverage_percent=99.996609 if number==13 else 100,reported_assumed_heating_kwh=0,
+            categories={'confirmed_heating':10,'dhw':2,'unknown':1},residual_kwh=0)
+        records.append(row)
+    before=deepcopy(records)
+    report=build_rolling_month_report(daily_records=records,snapshots=[entry],
+        equipment=[{'equipment_id':'hp_main','kind':'heat_pump','enabled':True}],
+        timezone='Europe/Ljubljana',end_month='2026-11',count=1)['rows'][0]
+    assert report['heating_thermal_kwh']==3174 and report['dhw_thermal_kwh']==377
+    assert report['vendor_combined_cop']==pytest.approx(3551/902)
+    assert report['provisional_shelly_combined_cop']==pytest.approx(3551/871.78074)
+    assert report['primary_combined_cop'] is None
+    assert records==before

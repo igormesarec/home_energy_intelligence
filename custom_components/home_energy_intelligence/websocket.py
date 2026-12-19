@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import csv
+import base64
+import binascii
+import hashlib
 import io
 import json
 from datetime import UTC, date, datetime, timedelta
@@ -32,7 +35,7 @@ from .configuration import (
 from .const import CONF_CYCLE_HOURS, DOMAIN
 from .checkpoint_replay import build_checkpoint_recorder_replay
 from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
-from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence
+from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence, parse_site_reconstruction
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
 from .monthly import (
@@ -63,6 +66,10 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_settings)
     websocket_api.async_register_command(hass, ws_refresh)
     websocket_api.async_register_command(hass, ws_csv)
+    websocket_api.async_register_command(hass, ws_site_reconstruction_preview)
+    websocket_api.async_register_command(hass, ws_site_reconstruction_save)
+    websocket_api.async_register_command(hass, ws_site_reconstruction_load)
+    websocket_api.async_register_command(hass, ws_site_reconstruction_remove)
     websocket_api.async_register_command(hass, ws_temperature_diagnostics)
     websocket_api.async_register_command(hass, ws_reprocess_temperature_history)
     websocket_api.async_register_command(hass, ws_temperature_backfill_preview)
@@ -96,6 +103,70 @@ def _coordinator(hass):
     if not entries:
         return None
     return hass.data.get(DOMAIN, {}).get(entries[0].entry_id)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_preview", vol.Required("csv"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_reconstruction_preview(hass, connection, msg):
+    """Validate estimates in memory only; never write historical evidence."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    try:
+        result = parse_site_reconstruction(msg["csv"], coordinator.timezone)
+    except (ValueError, csv.Error) as error:
+        connection.send_error(msg["id"], "invalid_reconstruction", str(error))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_save", vol.Required("csv_base64"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_reconstruction_save(hass, connection, msg):
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    try:
+        encoded = msg["csv_base64"]
+        if len(encoded) > 174764:
+            raise ValueError("CSV exceeds the 128 KiB limit")
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > 131072:
+            raise ValueError("CSV exceeds the 128 KiB limit")
+        result = parse_site_reconstruction(raw.decode("utf-8-sig"), coordinator.timezone)
+        if result["month"] != "2026-10":
+            raise ValueError("Only the October 2026 reconstruction can be saved")
+        result.update({"stored": True, "contract_version": 1, "csv_sha256": hashlib.sha256(raw).hexdigest(), "imported_at": datetime.now(UTC).isoformat(), "source_quality_limitations": ["source entity identities and mappings unverified", "counter endpoint timestamps unverified", "household intervals may not align", "historical estimates are provisional and non-additive"]})
+        await hass.async_add_executor_job(coordinator.database.save_site_reconstruction, result)
+    except (ValueError, UnicodeDecodeError, binascii.Error, csv.Error) as error:
+        connection.send_error(msg["id"], "invalid_reconstruction", str(error))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_load"})
+@websocket_api.async_response
+async def ws_site_reconstruction_load(hass, connection, msg):
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    connection.send_result(msg["id"], await hass.async_add_executor_job(coordinator.database.load_site_reconstruction))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_remove"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_reconstruction_remove(hass, connection, msg):
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    connection.send_result(msg["id"], {"removed": await hass.async_add_executor_job(coordinator.database.remove_site_reconstruction)})
 
 
 def _equipment(coordinator):

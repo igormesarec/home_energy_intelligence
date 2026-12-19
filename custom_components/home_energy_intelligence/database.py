@@ -647,6 +647,20 @@ class EnergyDatabase:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
+    def save_site_reconstruction(self, record: dict[str, Any]) -> None:
+        """Store this independent versioned estimate without changing energy records."""
+        with self.connect() as connection:
+            connection.execute("INSERT INTO model_parameters(key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at", ("historical_site_reconstruction:2026-10:v1", _canonical_json(record), record["imported_at"]))
+
+    def load_site_reconstruction(self) -> dict[str, Any] | None:
+        with self.connect_readonly() as connection:
+            row = connection.execute("SELECT value_json FROM model_parameters WHERE key=?", ("historical_site_reconstruction:2026-10:v1",)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def remove_site_reconstruction(self) -> bool:
+        with self.connect() as connection:
+            return bool(connection.execute("DELETE FROM model_parameters WHERE key=?", ("historical_site_reconstruction:2026-10:v1",)).rowcount)
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True)

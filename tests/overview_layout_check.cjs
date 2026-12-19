@@ -38,6 +38,17 @@ const path = require('path');
     });
     console.log('cop',width,JSON.stringify(cop));
     if(cop.pageOverflow||!cop.tableContained||!cop.advancedClosed||cop.panelCount!==2)process.exitCode=1;
+    const reconstruction=await page.evaluate(()=>{
+      const Panel=customElements.get('home-energy-intelligence-panel'),panel=new Panel();
+      panel.selectedPeriod={start_date:'2026-10-01',end_date:'2026-10-31'};
+      const source={value_kwh:4,quality:'observed_day_partial_boundaries',first_local:'2026-10-01T00:01+02:00',last_local:'2026-10-01T23:59+02:00',start_gap_min:1,end_gap_min:1};
+      panel.siteReconstruction={month:'2026-10',rows:Array.from({length:31},(_,i)=>({local_date:`2026-10-${String(i+1).padStart(2,'0')}`,sources:{pv:source,import:source,export:source},household_indicative_kwh:4}))};
+      document.body.innerHTML='';document.body.append(panel);panel.shadowRoot.innerHTML=`<style>${Panel.styles}</style><main>${panel.reconstructionView()}</main>`;
+      const root=panel.shadowRoot,chart=root.querySelector('.series-scroll'),table=root.querySelector('.table-wrap');
+      return {pageOverflow:document.documentElement.scrollWidth>innerWidth,chartContained:chart.getBoundingClientRect().right<=innerWidth+1,tableContained:table.getBoundingClientRect().right<=innerWidth+1,rows:root.querySelectorAll('tbody tr').length};
+    });
+    console.log('reconstruction',width,JSON.stringify(reconstruction));
+    if(reconstruction.pageOverflow||!reconstruction.chartContained||!reconstruction.tableContained||reconstruction.rows!==31)process.exitCode=1;
   }
   await browser.close();
 })().catch(e=>{console.error(e);process.exitCode=1});

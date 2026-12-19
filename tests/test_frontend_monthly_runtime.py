@@ -28,6 +28,23 @@ const input=JSON.parse(fs.readFileSync(0,'utf8'));const panel=new Panel();
     return result.stdout
 
 
+def test_reconstruction_is_separate_and_exported_without_mutating_authoritative_values():
+    result = json.loads(run_panel(r"""
+(async()=>{const source={value_kwh:4,quality:'observed_day_partial_boundaries',first_local:'2026-10-25T00:01+02:00',last_local:'2026-10-25T23:59+01:00',start_gap_min:1,end_gap_min:1};panel.siteReconstruction={month:'2026-10',rows:[{local_date:'2026-10-25',sources:{pv:source,import:source,export:source},household_indicative_kwh:4}]};panel.selectedPeriod={start_date:'2026-10-01',end_date:'2026-10-31'};panel.historySummary={energy:{pv_kwh:10}};const html=panel.reconstructionView();let blob;global.URL={createObjectURL:b=>(blob=b,''),revokeObjectURL:()=>{}};global.document={createElement:()=>({click:()=>{}})};panel.exportReconstructionCsv();process.stdout.write(JSON.stringify({html,csv:await blob.text(),authoritative:panel.historySummary.energy.pv_kwh}));})();
+""", {}))
+    assert 'non-additive' in result['html'] and 'mapping is unverified' in result['html']
+    assert '2026-10-25' in result['html'] and '2026-10-25' in result['csv']
+    assert 'source IDs not supplied' in result['csv'] and result['authoritative'] == 10
+
+
+def test_saved_reconstruction_loads_on_new_panel_without_affecting_history():
+    result = json.loads(run_panel(r"""
+(async()=>{panel.render=()=>{};panel.loadTemperatureTimeline=async()=>{};panel.loadV02=async()=>{};panel._hass={callWS:async msg=>({overview:{cutoff_local:'2026-10-31',equipment:[],temperature_sources:[]},history:{records:[],summary:{energy:{pv_kwh:12}},selected_period:{}},settings:{configured:true},site_reconstruction_load:{stored:true,month:'2026-10',rows:[]}}[msg.type.split('/').pop()]??null)};await panel.load();process.stdout.write(JSON.stringify({saved:panel.siteReconstruction,history:panel.historySummary}));})();
+""", {}))
+    assert result["saved"]["stored"] and result["saved"]["month"] == "2026-10"
+    assert result["history"]["energy"]["pv_kwh"] == 12
+
+
 def test_full_monthly_csv_export_ignores_checkbox_selection_and_reports_errors():
     output = run_panel(r"""
 (async()=>{
