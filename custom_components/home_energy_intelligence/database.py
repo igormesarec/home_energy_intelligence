@@ -651,15 +651,25 @@ class EnergyDatabase:
         """Append a bounded forecast snapshot; never mutate measured records."""
         encoded = _canonical_json(payload)
         with self.connect() as connection:
-            previous = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT 1", ("ecodan-v03",)).fetchone()
-            if previous and json.loads(previous[0]).get("input_checksum") == payload.get("input_checksum"):
+            kind = payload.get("issuance_kind", "intraday_nowcast")
+            previous = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND COALESCE(json_extract(payload_json,'$.issuance_kind'),'intraday_nowcast')=? ORDER BY id DESC LIMIT 1", ("ecodan-v03", kind)).fetchone()
+            if previous and (json.loads(previous[0]).get("input_checksum") == payload.get("input_checksum") or (kind == 'daily_baseline' and json.loads(previous[0]).get('issuance_date') == payload.get('issuance_date'))):
                 return
             connection.execute("INSERT INTO forecast_snapshots(created_at,provider,payload_json) VALUES (?,?,?)", (payload["issued_at"], "ecodan-v03", encoded))
-            connection.execute("DELETE FROM forecast_snapshots WHERE provider=? AND id NOT IN (SELECT id FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT 400)", ("ecodan-v03", "ecodan-v03"))
+            connection.execute("DELETE FROM forecast_snapshots WHERE provider=? AND COALESCE(json_extract(payload_json,'$.issuance_kind'),'intraday_nowcast')=? AND id NOT IN (SELECT id FROM forecast_snapshots WHERE provider=? AND COALESCE(json_extract(payload_json,'$.issuance_kind'),'intraday_nowcast')=? ORDER BY id DESC LIMIT 400)", ("ecodan-v03", kind, "ecodan-v03", kind))
 
     def recent_energy_forecasts(self, limit: int = 30) -> list[dict[str, Any]]:
         with self.connect_readonly() as connection:
             rows = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT ?", ("ecodan-v03", min(max(limit, 1), 30))).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def has_energy_forecast_baseline(self, day: str) -> bool:
+        with self.connect_readonly() as connection:
+            return connection.execute("SELECT 1 FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.issuance_kind')='daily_baseline' AND json_extract(payload_json,'$.issuance_date')=? LIMIT 1", ("ecodan-v03", day)).fetchone() is not None
+
+    def recent_energy_forecast_baselines(self) -> list[dict[str, Any]]:
+        with self.connect_readonly() as connection:
+            rows = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.issuance_kind')='daily_baseline' ORDER BY id DESC LIMIT 7", ("ecodan-v03",)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def save_site_reconstruction(self, record: dict[str, Any]) -> None:

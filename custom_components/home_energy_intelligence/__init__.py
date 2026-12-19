@@ -22,7 +22,7 @@ from .coordinator import HomeEnergyCoordinator
 from .configuration import mapping_revision
 from .database import EnergyDatabase, protected_export_path
 from .panel import async_register_panel, async_remove_panel
-from .websocket import async_register_websocket
+from .websocket import async_register_websocket, async_generate_energy_forecast
 
 _LOGGER = logging.getLogger(__name__)
 DATE_SCHEMA = vol.Schema({vol.Required("date"): cv.date})
@@ -39,6 +39,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.version == 1:
         hass.config_entries.async_update_entry(entry, version=2)
     return True
+
+
+async def async_run_forecast_baseline(hass, coordinator, now):
+    """Retry at five minutes past each hour until one baseline is stored."""
+    local = now.astimezone(ZoneInfo(hass.config.time_zone))
+    if not await hass.async_add_executor_job(coordinator.database.has_energy_forecast_baseline, local.date().isoformat()):
+        await async_generate_energy_forecast(hass, coordinator, now, kind="daily_baseline")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -73,10 +80,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         local_day = now.astimezone(ZoneInfo(hass.config.time_zone)).date() - timedelta(days=1)
         await coordinator.async_process_day(local_day, reason="05:00_daily_close")
 
+    async def _forecast_baseline(now):
+        try:
+            await async_run_forecast_baseline(hass, coordinator, now)
+        except Exception:
+            _LOGGER.exception("Unable to generate provisional daily forecast")
+
     unsubscribers = [
         async_track_time_change(hass, _hourly, minute=4, second=0),
         async_track_time_change(hass, _six_hour, hour=[0, 6, 12, 18], minute=0, second=0),
         async_track_time_change(hass, _daily_close, hour=5, minute=0, second=0),
+        async_track_time_change(hass, _forecast_baseline, minute=5, second=0),
         entry.add_update_listener(_async_reload_entry),
     ]
     hass.data[DOMAIN][f"{entry.entry_id}_unsub"] = unsubscribers
