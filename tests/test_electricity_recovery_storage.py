@@ -674,3 +674,86 @@ def test_recovery_commands_require_admin(handler_name):
     handler = getattr(websocket, handler_name)
     with pytest.raises(Unauthorized):
         handler(None, SimpleNamespace(user=SimpleNamespace(is_admin=False)), {"id": 1})
+
+def test_site_day_overlay_keeps_partial_meter_sources_separate_and_rejects_overlap():
+    from custom_components.home_energy_intelligence.electricity_recovery import daily_site_recovery_evidence
+    day='2026-10-25'; start,end=local_day_bounds(date.fromisoformat(day),'Europe/Ljubljana')
+    def source(name,coverage,value):
+        return {'local_date':day,'source_key':f'site.{name}','source_entity_id':f'sensor.{name}',
+            'interval_start_utc':start.isoformat(),'interval_end_utc':end.isoformat(),
+            'meter_kwh':value,'meter_coverage_seconds':coverage,'quality':'partial_known_subtotal',
+            'counter_source':'recorder_states','historical_mapping_quality':'unverified historical mapping'}
+    records=[source('pv',3600,2),source('import',7200,3),source('export',1800,0)]
+    result=daily_site_recovery_evidence({'records':records}, {(day,'site.import')},
+        {'site.pv':'sensor.pv','site.import':'sensor.import','site.export':'sensor.export'},'Europe/Ljubljana')[day]
+    assert result['pv']['status']=='provisional_partial' and result['pv']['expected_seconds']==90000
+    assert result['pv']['missing_interval_details']=='not_recorded'
+    assert result['import']['status']=='overlapping_reference' and result['import']['value_kwh']==3
+    assert result['export']['value_kwh']==0
+    assert 'household' not in result
+    changed=daily_site_recovery_evidence({'records':records+[records[0]]}, set(),
+        {'site.pv':'sensor.changed','site.import':'sensor.import','site.export':'sensor.export'},'Europe/Ljubljana')[day]
+    assert changed['pv']['status']=='excluded' and changed['pv']['reason']=='ambiguous_versions'
+
+
+def test_site_day_overlay_excludes_bad_identity_coverage_and_intervals():
+    from custom_components.home_energy_intelligence.electricity_recovery import daily_site_recovery_evidence
+    day='2026-10-01';start,end=local_day_bounds(date.fromisoformat(day),'Europe/Ljubljana')
+    row={'local_date':day,'source_key':'site.pv','source_entity_id':'sensor.pv',
+         'interval_start_utc':start.isoformat(),'interval_end_utc':end.isoformat(),
+         'meter_kwh':2,'meter_coverage_seconds':3600}
+    run=lambda item,identity='sensor.pv':daily_site_recovery_evidence({'records':[item]},set(),{'site.pv':identity},'Europe/Ljubljana')[day]['pv']
+    assert run(row,'sensor.other')['reason']=='source_identity_mismatch'
+    assert run({**row,'meter_coverage_seconds':90000})['reason']=='invalid_meter_coverage'
+    assert run({**row,'interval_start_utc':(start+timedelta(hours=1)).isoformat()})['reason']=='local_day_interval_mismatch'
+
+def test_site_day_overlay_reports_only_proven_missing_intervals():
+    from custom_components.home_energy_intelligence.electricity_recovery import daily_site_recovery_evidence
+    day='2026-10-25'; start,end=local_day_bounds(date.fromisoformat(day),'Europe/Ljubljana')
+    left=start+timedelta(hours=1);right=left+timedelta(hours=1)
+    record={'local_date':day,'source_key':'site.pv','source_entity_id':'sensor.pv','interval_start_utc':start.isoformat(),
+        'interval_end_utc':end.isoformat(),'meter_kwh':2,'meter_coverage_seconds':3600,
+        'source_provenance':{'meter_supported_intervals_utc':[{'start':left.isoformat(),'end':right.isoformat()}]}}
+    run=lambda item:daily_site_recovery_evidence({'records':[item]},set(),{'site.pv':'sensor.pv'},'Europe/Ljubljana')[day]['pv']
+    entry=run(record)
+    assert entry['missing_interval_details']=='recorded' and len(entry['missing_intervals_utc'])==2
+    assert entry['missing_intervals_utc'][0]['start_utc']==start.isoformat()
+    assert run({**record,'meter_coverage_seconds':7200})['reason']=='supported_interval_coverage_mismatch'
+
+@pytest.mark.asyncio
+async def test_history_and_csv_expose_recovery_without_mutating_authoritative_records(tmp_path, monkeypatch):
+    import csv, io
+    from custom_components.home_energy_intelligence import websocket as ws
+    db=EnergyDatabase(tmp_path/'energy.sqlite3');db.initialize();day='2026-10-25'
+    preview={'local_date':day,'allocations':{},'site':{'pv':{'entity_id':'sensor.pv','meter_kwh':2.5,'covered_seconds':3600,'status':'partial_known_subtotal','source':'recorder_states'}}}
+    record=prepare_recovery_day(preview,'Europe/Ljubljana')['records'][0]
+    job=db.create_electricity_recovery_job(day,day,'Europe/Ljubljana','evidence_only')
+    db.commit_electricity_recovery_day(job,day,[record])
+    with db.connect_readonly() as c:
+        before=[tuple(r) for r in c.execute('SELECT * FROM electricity_recovery_evidence')]
+    coordinator=SimpleNamespace(database=db,timezone='Europe/Ljubljana',config={'equipment':'[]','temperature_sources':'[]'},_site_sources=lambda:{'pv':'sensor.pv'})
+    monkeypatch.setattr(ws,'_coordinator',lambda hass:coordinator)
+    async def executor(fn,*args): return fn(*args)
+    hass=SimpleNamespace(async_add_executor_job=executor)
+    connection=SimpleNamespace(send_result=Mock(),send_error=Mock())
+    await ws.ws_history.__wrapped__(hass,connection,{'id':1,'start_date':day,'end_date':day,'offset':0,'limit':90})
+    response=connection.send_result.call_args.args[1]
+    assert response['total']==1 and response['records'][0]['provisional_site']['pv']['value_kwh']==2.5
+    assert response['records'][0]['energy']['pv_kwh'] is None
+    await ws.ws_csv.__wrapped__(hass,connection,{'id':2,'start_date':day,'end_date':day})
+    csvresult=connection.send_result.call_args.args[1]
+    row=next(csv.DictReader(io.StringIO(csvresult['csv'])))
+    assert row['pv_kwh']=='' and float(row['provisional_pv_kwh'])==2.5
+    assert 'not_recorded' in row['provisional_site_evidence']
+    with db.connect_readonly() as c:
+        assert [tuple(r) for r in c.execute('SELECT * FROM electricity_recovery_evidence')]==before
+        assert c.execute('SELECT count(*) FROM daily_records').fetchone()[0]==0
+        assert c.execute('SELECT count(*) FROM hourly_records').fetchone()[0]==0
+
+def test_site_known_authoritative_subtotal_blocks_recovery_source_day(tmp_path):
+    db=EnergyDatabase(tmp_path/'energy.sqlite3');db.initialize()
+    start,end=local_day_bounds(date(2026,10,1),'Europe/Ljubljana')
+    db.upsert_hourly({'local_date':'2026-10-01','period_start_utc':start.isoformat(),
+        'period_end_utc':(start+timedelta(hours=1)).isoformat(),'timezone':'Europe/Ljubljana',
+        'quality':'partial','known_pv_kwh':2,'allocations':{}})
+    assert ('2026-10-01','site.pv') in db.electricity_occupied_sources('2026-10-01','2026-10-01')

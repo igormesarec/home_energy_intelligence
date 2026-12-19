@@ -109,6 +109,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
       this.equipment = (overview.equipment || []).filter((item) => item.enabled);
       this.temperatureSources = (overview.temperature_sources || []).filter((item) => item.enabled);
       this.history = history.records || [];
+      this.siteRecoveryStatus = history.site_recovery_status;
       this.historyTotal = history.total || 0;
       this.historySummary = history.summary;
       this.historyCoverage = history.period_coverage;
@@ -297,6 +298,25 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
     if (value != null) return `${n(value)} kWh`;
     if (known != null) return `${n(known)} kWh <span class="quality partial">known subtotal</span>`;
     return `<span class="missing">Unavailable</span>`;
+  }
+
+  siteRecovery(record, field) {
+    const key={pv_kwh:"pv",import_kwh:"import",export_kwh:"export"}[field];
+    return key ? record?.provisional_site?.[key] : null;
+  }
+
+  siteRecoveryDetail(recovered) {
+    const gaps=recovered?.missing_interval_details==="recorded"?`missing intervals: ${(recovered.missing_intervals_utc||[]).map(item=>`${item.start_utc}–${item.end_utc}`).join(", ")||"none"}`:"exact missing intervals not recorded";
+    return `${recovered?.source_entity_id||"source unavailable"} · ${recovered?.mapping_status||"mapping unavailable"} · ${n(recovered?.coverage_seconds,0)}/${n(recovered?.expected_seconds,0)} seconds · ${gaps}`;
+  }
+
+  siteEvidence(record, field) {
+    const value=record?.energy?.[field], recovered=this.siteRecovery(record,field);
+    const detail=recovered?this.siteRecoveryDetail(recovered):"";
+    if(value!=null)return `${n(value)} kWh${recovered?.status==="overlapping_reference"?` <small title="${esc(detail)}">Recovered reference ${n(recovered.value_kwh)} kWh, non-additive</small>`:""}`;
+    if(recovered?.status==="provisional_partial")return `${n(recovered.value_kwh)} kWh <span class="quality partial" title="${esc(detail)}">provisional partial</span>`;
+    if(recovered?.status==="overlapping_reference")return `<span class="missing">Unavailable</span> <small title="${esc(detail)}">Recovered reference ${n(recovered.value_kwh)} kWh, non-additive</small>`;
+    return `<span class="missing">Unavailable${recovered?.reason?`: ${esc(recovered.reason)}`:""}</span>`;
   }
 
   splitQuality(record) {
@@ -688,7 +708,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
         <td>${n(r.energy?.confirmed_ac_heating_kwh)} kWh</td><td>${n(addNullable(r.energy?.selected_ac_heating_kwh,r.energy?.estimated_ac_heating_kwh))} kWh</td>
         <td>${this.evidence(r.energy?.operational_space_heating_kwh,r.energy?.known_operational_space_heating_kwh)}</td><td>${n(r.energy?.space_heating_kwh)} kWh</td><td>${this.evidence(r.energy?.dhw_kwh,r.energy?.known_operational_dhw_kwh??r.energy?.known_dhw_kwh)}</td><td>${this.evidence(r.energy?.heating_and_dhw_kwh,addNullable(r.energy?.known_operational_space_heating_kwh??r.energy?.known_space_heating_kwh,r.energy?.known_operational_dhw_kwh??r.energy?.known_dhw_kwh))}</td><td>${this.evidence(r.energy?.cooling_kwh,r.energy?.known_cooling_kwh)}</td>
         <td>${this.evidence(r.energy?.idle_kwh,r.energy?.known_idle_kwh)}</td><td>${this.evidence(r.energy?.other_hvac_kwh,r.energy?.known_other_hvac_kwh)}</td><td>${n(r.energy?.other_household_kwh)} kWh</td><td>${n(r.energy?.unknown_kwh)} kWh</td><td>${n(r.energy?.unallocated_discrepancy_kwh)} kWh</td>
-        <td>${n(r.energy?.pv_kwh)} kWh</td><td>${n(r.energy?.import_kwh)} kWh</td><td>${n(r.energy?.export_kwh)} kWh</td><td>${r.energy?.net_grid_balance_kwh==null?"Unavailable":`${n(r.energy.net_grid_balance_kwh)} kWh · ${esc((r.energy.net_grid_balance_quality||"unavailable").replaceAll("_"," "))}`}</td><td>${n(r.energy?.self_sufficiency_percent)}%</td><td>${this.quality(r)}</td></tr>`).join("")}
+        <td>${this.siteEvidence(r,"pv_kwh")}</td><td>${this.siteEvidence(r,"import_kwh")}</td><td>${this.siteEvidence(r,"export_kwh")}</td><td>${r.energy?.net_grid_balance_kwh==null?"Unavailable":`${n(r.energy.net_grid_balance_kwh)} kWh · ${esc((r.energy.net_grid_balance_quality||"unavailable").replaceAll("_"," "))}`}</td><td>${n(r.energy?.self_sufficiency_percent)}%</td><td>${this.quality(r)}</td></tr>`).join("")}
     </tbody></table></div>`;
   }
 
@@ -737,7 +757,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
 
   overviewSeries(kind) {
     const records=kind==="pv"?[...this.history].reverse():(this.v02Report?.whole_house_heating||[]);
-    const meter=(r,key)=>{const alias={pv_kwh:"pv",import_kwh:"import",export_kwh:"export"}[key],source=r.provenance?.counter_collection?.[`site.${alias}`],quality=r.meter_quality?.[key],raw=r.energy?.[key],known=r[`known_${key}`];if(["recorder_states_unreliable","unavailable","invalid","unreconciled"].includes(source)||["missing","poor","invalid","unreconciled"].includes(quality))return null;const v=raw??known;if(v==null||!Number.isFinite(Number(v))||Number(v)<0)return null;const field=r.period_coverage?.meter_coverage?.fields?.[key];const complete=raw!=null&&r.partial!==true&&r.finalized!==false&&r.provisional!==true&&field?.complete!==false;return {value:Number(v),complete,detail:`${complete?"complete":"partial known evidence"} · ${quality||"field quality not recorded"} · ${source||"source not recorded"}`};};
+    const meter=(r,key)=>{const alias={pv_kwh:"pv",import_kwh:"import",export_kwh:"export"}[key],source=r.provenance?.counter_collection?.[`site.${alias}`],quality=r.meter_quality?.[key],raw=r.energy?.[key],known=r[`known_${key}`];if(["recorder_states_unreliable","unavailable","invalid","unreconciled"].includes(source)||["missing","poor","invalid","unreconciled"].includes(quality))return null;const recovered=this.siteRecovery(r,key);const v=raw??known??(recovered?.status==="provisional_partial"?recovered.value_kwh:null);if(v==null||!Number.isFinite(Number(v))||Number(v)<0)return null;const field=r.period_coverage?.meter_coverage?.fields?.[key];const complete=raw!=null&&r.partial!==true&&r.finalized!==false&&r.provisional!==true&&field?.complete!==false;return {value:Number(v),complete,detail:raw==null&&known==null&&recovered?.status==="provisional_partial"?`provisional partial · ${this.siteRecoveryDetail(recovered)}`:`${complete?"complete":"partial known evidence"} · ${quality||"field quality not recorded"} · ${source||"source not recorded"}`};};
     const heating=(r,key)=>{const devices=r[key]||[],known=devices.filter(x=>x.electricity_kwh!=null&&Number.isFinite(Number(x.electricity_kwh)));if(!known.length)return null;const estimated=known.some(x=>Number(x.assumed_kwh||0)>0||Number(x.selected_kwh||0)>0||Number(x.estimated_kwh||0)>0||["filtered","uncertain","estimated"].includes(x.quality));const classified=known.length===devices.length&&known.every(x=>(x.heating_evidence_complete??x.classification_complete)===true&&!['partial','missing','poor','unreconciled'].includes(x.quality));const throughCutoff=classified&&r.complete_through_cutoff===true;const complete=throughCutoff&&r.calendar_period_finalized===true&&!estimated;const status=!classified||!throughCutoff?"partial known subtotal":r.calendar_period_finalized!==true?"provisional through cutoff":estimated?"estimated or assumed heating":"complete finalized day";return {value:known.reduce((a,x)=>a+Number(x.electricity_kwh),0),complete,detail:`${status}${estimated?" · estimated or assumed heating":""}${r.cutoff_utc?` · cutoff ${r.cutoff_utc}`:""} · ${known.map(x=>`${x.display_name||x.equipment_id||"equipment"}: ${x.quality||"unknown quality"}`).join(", ")}`};};
     const series=kind==="pv"?[["PV",r=>meter(r,"pv_kwh")],["Household",r=>meter(r,"household_kwh")],["Import",r=>meter(r,"import_kwh")],["Export",r=>meter(r,"export_kwh")],["Net grid balance",r=>{const e=r.energy||{},value=e.net_grid_balance_kwh,state=e.net_grid_balance_quality;if(value==null||!Number.isFinite(Number(value))||!['complete','provisional_through_cutoff','partial_matched_subtotal'].includes(state))return null;return {value:Number(value),complete:state==='complete',detail:`${state.replaceAll('_',' ')} · export minus import${e.net_grid_balance_cutoff_utc?` · cutoff ${e.net_grid_balance_cutoff_utc}`:''}`};}]]:[["Heat pump heating",r=>heating(r,"heat_pumps")],["AC heating",r=>heating(r,"air_conditioners")]];
     const missing=records.flatMap(r=>{const absent=series.filter(([,get])=>get(r)==null).map(([name])=>name);return absent.length?[{date:r.local_date,absent}]:[];});
@@ -854,6 +874,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
   historyView() {
     return `<section class="card page-card"><div class="section-head"><div><h2>Validated Energy History</h2><p>Canonical actuals, explicit uncertainty, bounded pagination and CSV export.</p></div><div><button class="csv">Export CSV</button> <button class="refresh">Refresh</button></div></div>
       ${this.periodControls()}
+      ${this.siteRecoveryStatus && this.siteRecoveryStatus !== "available" ? `<p class="warning">Recovered site evidence unavailable: ${esc(this.siteRecoveryStatus.replaceAll("_", " "))}.</p>` : ""}
       ${this.periodSummary()}
       <article class="card pv-history"><h2>PV and grid history</h2>${this.pvHistoryChart()}</article>
       <div class="grid temperature-history"><article class="card"><h2>Indoor temperature history</h2>${this.historyTemperatureTimeline("indoor")}</article><article class="card"><h2>Outdoor temperature history</h2>${this.historyTemperatureTimeline("outdoor")}</article></div>
@@ -876,11 +897,12 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
   pvHistoryChart() {
     const records=[...this.history].reverse();
     const series=[["PV","pv_kwh","pv"],["Import","import_kwh","grid-import"],["Export","export_kwh","grid-export"],["PV self-use","pv_consumed_on_site_kwh","self-use"],["Household","household_kwh","household"]];
-    const values=records.flatMap((record)=>series.map(([,key])=>record.energy?.[key]).filter((value)=>value!=null));
+    const evidenceValue=(record,key)=>record.energy?.[key]??(this.siteRecovery(record,key)?.status==="provisional_partial"?this.siteRecovery(record,key).value_kwh:null);
+    const values=records.flatMap((record)=>series.map(([,key])=>evidenceValue(record,key)).filter((value)=>value!=null));
     if(!values.length)return `<div class="empty">PV/grid sources are unavailable for this period.</div>`;
     const max=Math.max(1,...values),firstDay=Date.parse(records[0].local_date+"T00:00:00Z"),lastDay=Date.parse(records.at(-1).local_date+"T00:00:00Z"),daySpan=Math.max(1,Math.round((lastDay-firstDay)/86400000)),width=Math.max(2,240/Math.max(1,daySpan+1));
     const y=(value)=>95-70*Number(value)/max;const axis=this.axisTicks(0,max).map((value)=>`<g><line x1="38" x2="292" y1="${y(value)}" y2="${y(value)}"/><text x="2" y="${y(value)+3}">${n(value,1)} kWh</text></g>`).join("");const dateTicks=[records[0],records.at(-1)].map((record,index)=>`<text x="${index?292:38}" y="116" text-anchor="${index?"end":"start"}">${esc(record.local_date)}</text>`).join("");
-    return `<svg class="pv-chart" viewBox="0 0 300 120" role="img" aria-label="Daily measured PV, import, export, self-use and household electricity with numeric kWh axis">${axis}${dateTicks}${records.map((record)=>{const day=Math.round((Date.parse(record.local_date+"T00:00:00Z")-firstDay)/86400000);return series.map(([label,key,css],seriesIndex)=>{const value=record.energy?.[key];if(value==null)return "";return `<rect class="${css}" x="${38+day*250/daySpan}" y="${y(value)}" width="${width/series.length}" height="${70*value/max}" transform="translate(${seriesIndex*width/series.length} 0)"><title>${esc(record.local_date)} · ${label}: ${n(value)} kWh · ${esc(record.quality)}</title></rect>`;}).join("");}).join("")}</svg><div class="legend">${series.map(([label,,css])=>`<i class="dot ${css}"></i>${label}`).join(" ")}<span>Self-sufficiency ${n(this.historySummary?.energy?.self_sufficiency_percent)}% · PV self-consumption ${n(this.historySummary?.energy?.pv_self_consumption_percent)}%</span></div>`;
+    return `<svg class="pv-chart" viewBox="0 0 300 120" role="img" aria-label="Daily measured PV, import, export, self-use and household electricity with numeric kWh axis">${axis}${dateTicks}${records.map((record)=>{const day=Math.round((Date.parse(record.local_date+"T00:00:00Z")-firstDay)/86400000);return series.map(([label,key,css],seriesIndex)=>{const value=evidenceValue(record,key);if(value==null)return "";const provisional=record.energy?.[key]==null;const recovered=this.siteRecovery(record,key);return `<rect opacity="${provisional?.55:1}" class="${css}" x="${38+day*250/daySpan}" y="${y(value)}" width="${width/series.length}" height="${70*value/max}" transform="translate(${seriesIndex*width/series.length} 0)"><title>${esc(record.local_date)} · ${label}: ${n(value)} kWh · ${provisional?`provisional partial · ${esc(this.siteRecoveryDetail(recovered))}`:esc(record.quality)}</title></rect>`;}).join("");}).join("")}</svg><div class="legend">${series.map(([label,,css])=>`<i class="dot ${css}"></i>${label}`).join(" ")}<span>Self-sufficiency ${n(this.historySummary?.energy?.self_sufficiency_percent)}% · PV self-consumption ${n(this.historySummary?.energy?.pv_self_consumption_percent)}%</span></div>`;
   }
 
   periodSummary() {
@@ -1117,7 +1139,7 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
         this.historyOffset=Math.floor(((response.total||1)-1)/90)*90;
         return this.loadPeriod();
       }
-      this.history = response.records || []; this.historySummary = response.summary;
+      this.history = response.records || []; this.historySummary = response.summary; this.siteRecoveryStatus = response.site_recovery_status;
       this.historyTotal = response.total || 0;
       this.historyCoverage = response.period_coverage;
       this.responseProfileData = response.response_profile;
