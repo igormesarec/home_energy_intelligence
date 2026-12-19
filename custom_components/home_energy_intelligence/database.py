@@ -672,6 +672,39 @@ class EnergyDatabase:
             rows = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.issuance_kind')='daily_baseline' ORDER BY id DESC LIMIT 7", ("ecodan-v03",)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
+    def save_period_forecasts(self, issued_at: str, model_version: str, periods: dict, today: str, weather_entity: str | None = None) -> None:
+        """Keep first-issued period forecasts and append distinct bounded revisions."""
+        from .forecast import CLIMATE_SCENARIO_C, DHW_THERMAL_KWH_PER_DAY
+        with self.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            for horizon, rows in periods.items():
+                for period in rows:
+                    if period['end_date'] < today:
+                        continue
+                    target = f"{horizon}:{period['start_date']}:{period['end_date']}"
+                    body = {'target':target, 'horizon':horizon, 'period':period, 'issued_at':issued_at, 'model_version':model_version, 'weather_entity':weather_entity, 'climate_scenario':'illustrative monthly temperatures, not weather forecasts', 'parameters':{'climate_scenario_c':CLIMATE_SCENARIO_C, 'heat_loss_kw_per_k':0.26, 'indoor_setpoint_c':23.0, 'gains_kw':0.0, 'fallback_heating_cop':3.0, 'dhw_thermal_kwh_per_day':DHW_THERMAL_KWH_PER_DAY, 'dhw_cop_may_september':3.8, 'dhw_cop_other_months':3.0}}
+                    body['input_checksum'] = _checksum(_canonical_json({'target':target, 'model_version':model_version, 'weather_entity':weather_entity, 'period':period}))
+                    for provider in ('ecodan-period-origin-v03', 'ecodan-period-revision-v03'):
+                        existing = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? ORDER BY id DESC LIMIT 1", (provider,target)).fetchone()
+                        if existing and (provider.endswith('origin-v03') or json.loads(existing[0]).get('input_checksum') == body['input_checksum']):
+                            continue
+                        connection.execute('INSERT INTO forecast_snapshots(created_at,provider,payload_json) VALUES (?,?,?)', (issued_at,provider,_canonical_json(body)))
+            for provider, limit in (('ecodan-period-origin-v03',1200),('ecodan-period-revision-v03',4000)):
+                connection.execute('DELETE FROM forecast_snapshots WHERE provider=? AND id NOT IN (SELECT id FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT ?)', (provider,provider,limit))
+
+    def period_forecast_versions(self, periods: dict) -> dict[str, dict]:
+        versions = {}
+        with self.connect_readonly() as connection:
+            for horizon, rows in periods.items():
+                for period in rows:
+                    target = f"{horizon}:{period['start_date']}:{period['end_date']}"
+                    versions[target] = {}
+                    for name, provider in (('original','ecodan-period-origin-v03'),('latest','ecodan-period-revision-v03')):
+                        row = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? ORDER BY id DESC LIMIT 1", (provider,target)).fetchone()
+                        if row:
+                            versions[target][name] = json.loads(row[0])
+        return versions
+
     def save_site_reconstruction(self, record: dict[str, Any]) -> None:
         """Store this independent versioned estimate without changing energy records."""
         with self.connect() as connection:

@@ -38,7 +38,7 @@ from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence, parse_site_reconstruction
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
-from .forecast import MODEL_VERSION, daily_weather_forecast, measured_through_cutoff
+from .forecast import MODEL_VERSION, CLIMATE_SCENARIO_C, daily_weather_forecast, measured_through_cutoff, period_forecasts, period_ranges
 from .monthly import (
     build_rolling_month_report,
     monthly_metric_catalog,
@@ -162,7 +162,7 @@ async def async_generate_energy_forecast(hass, coordinator, now, kind="intraday_
         parameters = {"heat_loss_kw_per_k": 0.26, "indoor_setpoint_c": 23.0, "gains_kw": 0.0, "flow_c": None, "fallback_heating_cop": 3.0, "dhw_thermal_kwh_per_day":12.0, "dhw_cop_may_september":3.8, "dhw_cop_other_months":3.0}
         fingerprint = hashlib.sha256(json.dumps({"date":local_today.isoformat(), "kind":kind, "weather_entity":entity, "rows":rows, "parameters":parameters}, sort_keys=True, allow_nan=False).encode()).hexdigest()
         result = {"issued_at":now.isoformat(), "issuance_date":local_today.isoformat(), "issuance_kind":kind, "model_version":MODEL_VERSION, "model_status":"provisional_uncalibrated", "weather_entity":entity, "timezone":coordinator.timezone, "parameters":parameters, "days":rows, "input_checksum":fingerprint, "stale":False,
-                  "limitations":["Indoor setpoint and DHW demand and COP are provisional assumptions; measured flow unavailable", "No separate auxiliary allowance is added; fallback COP may not capture defrost or backup heater use", "Today's total requires contiguous validated meter data and weather after its cutoff", "Calibration and long-range climate profiles are unavailable"]}
+                  "limitations":["Indoor setpoint and DHW demand and COP are provisional assumptions; measured flow unavailable", "No separate auxiliary allowance is added; fallback COP may not capture defrost or backup heater use", "Today's total requires contiguous validated meter data and weather after its cutoff", "Calibration and measured climate profiles are unavailable; period climate is an illustrative scenario"]}
         await hass.async_add_executor_job(coordinator.database.save_energy_forecast, result)
         snapshots = await hass.async_add_executor_job(coordinator.database.recent_energy_forecasts)
     except Exception as exc:
@@ -173,6 +173,27 @@ async def async_generate_energy_forecast(hass, coordinator, now, kind="intraday_
             cached = {day["date"]: day for day in result.get("days", [])}
             result["days"] = [cached.get(day["date"], day) for day in daily_weather_forecast([], local_today, coordinator.timezone)]
     result["weather_error"] = error
+    # Bounded cached read of stored daily evidence; no Recorder scan and no historical writes.
+    try:
+        earliest = period_ranges(local_today)['seasonal'][0][1].isoformat()
+        cached = getattr(coordinator, '_forecast_period_history', None)
+        if cached is None or cached[0] != local_today or (now-cached[1]).total_seconds() >= 3600:
+            records = await hass.async_add_executor_job(coordinator.database.history_period, earliest, (local_today-timedelta(days=1)).isoformat())
+            coordinator._forecast_period_history = (local_today, now, records)
+        else:
+            records = cached[2]
+        pumps = [item for item in equipment_from_config(coordinator.config) if item.enabled and item.kind == 'heat_pump' and item.energy_entity]
+        pump = pumps[0] if len(pumps) == 1 else None
+        period_days = result['days'] if not error else daily_weather_forecast([], local_today, coordinator.timezone)
+        periods = period_forecasts(local_today, coordinator.timezone, period_days, records, pump.equipment_id if pump else None, pump.energy_entity if pump else None)
+        result['periods'] = periods
+        result['climate_scenario_c'] = CLIMATE_SCENARIO_C
+        if not error:
+            await hass.async_add_executor_job(coordinator.database.save_period_forecasts, now.isoformat(), MODEL_VERSION, periods, local_today.isoformat(), entity)
+        result['period_versions'] = await hass.async_add_executor_job(coordinator.database.period_forecast_versions, periods)
+    except Exception:
+        result['periods'] = None
+        result['period_error'] = 'Period forecast or measured-history evidence unavailable'
     baselines = await hass.async_add_executor_job(coordinator.database.recent_energy_forecast_baselines) if hasattr(coordinator.database, 'recent_energy_forecast_baselines') else []
     result["baselines"] = [{"issued_at":item.get("issued_at"), "issuance_date":item.get("issuance_date"), "days":item.get("days", [])} for item in baselines]
     result["snapshots"] = [{"issued_at":item.get("issued_at"), "issuance_kind":item.get("issuance_kind"), "model_version":item.get("model_version"), "days":item.get("days", [])} for item in snapshots]

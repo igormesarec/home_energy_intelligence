@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+import calendar
 import math
 
 from .timeutils import local_day_bounds
 
 MODEL_VERSION = "0.3-provisional-1"
 DHW_THERMAL_KWH_PER_DAY = 12.0
+# Illustrative climate scenario, not a weather forecast or measured climate normal.
+CLIMATE_SCENARIO_C = (0, 2, 6, 11, 16, 20, 22, 21, 17, 11, 6, 1)
 
 
 def dhw_forecast(day: date, fraction: float = 1.0) -> tuple[float, float, float]:
@@ -59,6 +62,96 @@ def measured_through_cutoff(rows: list[dict], start: datetime, end: datetime, eq
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
     return (total, cursor) if cursor > start else None
+
+
+def period_ranges(today: date) -> dict[str, list[tuple[str, date, date]]]:
+    """Return inclusive local-date windows for all supported period tables."""
+    def month(delta):
+        index = today.year * 12 + today.month - 1 + delta
+        year, month0 = divmod(index, 12)
+        return date(year, month0+1, 1), date(year, month0+1, calendar.monthrange(year, month0+1)[1])
+    months = [(month(i)[0].strftime('%Y-%m'), *month(i)) for i in range(-1, 6)]
+    season_year = today.year if today.month >= 9 else today.year-1
+    seasons = [(f'{y}/{y+1}', date(y,9,1), date(y+1,8,31)) for y in (season_year-1, season_year)]
+    years = [(str(y), date(y,1,1), date(y,12,31)) for y in (today.year, today.year+1)]
+    return {'monthly': months, 'seasonal': seasons, 'yearly': years}
+
+
+def valid_daily_meter(row: dict, day: date, timezone: str, equipment_id: str, entity_id: str) -> float | None:
+    """Require a finalized, source-identified full local day; never use estimates."""
+    try:
+        start, end = local_day_bounds(day, timezone)
+        left = datetime.fromisoformat(row['period_start_utc'].replace('Z','+00:00'))
+        right = datetime.fromisoformat(row['period_end_utc'].replace('Z','+00:00'))
+        allocation = row['allocations'][equipment_id]
+        value = float(allocation['meter_kwh'])
+        if (left.tzinfo is None or right.tzinfo is None or left.astimezone(UTC) != start or right.astimezone(UTC) != end
+                or row.get('quality') != 'good' or row.get('partial') is True or row.get('finalized') is False
+                or allocation.get('quality') != 'good' or allocation.get('measured') is not True
+                or allocation.get('source_provenance', {}).get('energy_entity') != entity_id
+                or allocation.get('authoritative_counter_source') in (None, 'unavailable', 'recorder_states_unreliable')
+                or not math.isfinite(value) or value < 0):
+            return None
+        return value
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def period_forecasts(today: date, timezone: str, days: list[dict], records: list[dict], equipment_id: str | None, entity_id: str | None) -> dict:
+    """Sum disjoint measured, supported weather and explicit future climate days."""
+    weather = {row['date']: row for row in days}
+    actual = {row.get('local_date'): row for row in records}
+    result = {}
+    for kind, periods in period_ranges(today).items():
+        output = []
+        for label, start, end in periods:
+            measured = weather_kwh = climate_kwh = heat_e = heat_q = dhw_e = dhw_q = 0.0
+            measured_count = weather_count = climate_count = missing = 0
+            current = start
+            while current <= end:
+                value = None
+                if current < today:
+                    record = actual.get(current.isoformat())
+                    value = valid_daily_meter(record, current, timezone, equipment_id, entity_id) if record and equipment_id and entity_id else None
+                    if value is not None:
+                        measured += value; measured_count += 1
+                elif current == today:
+                    row = weather.get(current.isoformat(), {})
+                    if row.get('actual_ecodan_kwh') is not None and row.get('remaining_electricity_kwh') is not None and row.get('total_electricity_kwh') is not None:
+                        measured += row['actual_ecodan_kwh']; measured_count += 1
+                        weather_kwh += row['remaining_electricity_kwh']; weather_count += 1
+                        heat_e += row['heating_electricity_kwh']; heat_q += row['heating_thermal_kwh']
+                        dhw_e += row['dhw_electricity_kwh']; dhw_q += row['dhw_thermal_kwh']
+                        value = row['total_electricity_kwh']
+                elif current <= today + timedelta(days=6):
+                    row = weather.get(current.isoformat(), {})
+                    value = row.get('total_electricity_kwh') if row.get('quality') == 'provisional' else None
+                    if value is not None:
+                        weather_kwh += value; weather_count += 1
+                        heat_e += row['heating_electricity_kwh']; heat_q += row['heating_thermal_kwh']
+                        dhw_e += row['dhw_electricity_kwh']; dhw_q += row['dhw_thermal_kwh']
+                else:
+                    lo, hi = local_day_bounds(current, timezone)
+                    temp = CLIMATE_SCENARIO_C[current.month-1]
+                    heat = heating_demand(23, temp, (hi-lo).total_seconds()/3600)
+                    heat_power = electricity(heat, heating_cop(temp, None))
+                    dhw, _, dhw_power = dhw_forecast(current)
+                    value = heat_power + dhw_power
+                    climate_kwh += value; climate_count += 1
+                    heat_e += heat_power; heat_q += heat; dhw_e += dhw_power; dhw_q += dhw
+                if value is None:
+                    missing += 1
+                current += timedelta(days=1)
+            output.append({'label':label, 'start_date':start.isoformat(), 'end_date':end.isoformat(),
+                           'actual_kwh':measured if measured_count else None, 'weather_kwh':weather_kwh if weather_count else None,
+                           'climate_kwh':climate_kwh if climate_count else None, 'projected_kwh':measured+weather_kwh+climate_kwh if not missing else None,
+                           'forecast_heating_kwh':heat_e if weather_count or climate_count else None, 'forecast_dhw_kwh':dhw_e if weather_count or climate_count else None,
+                           'forecast_heating_cop':heat_q/heat_e if heat_e else None, 'forecast_dhw_cop':dhw_q/dhw_e if dhw_e else None,
+                           'measured_days':measured_count, 'weather_days':weather_count, 'climate_days':climate_count, 'missing_days':missing,
+                           'quality':'partial' if missing else ('provisional' if weather_count or climate_count else 'measured'),
+                           'pv_kwh':None, 'household_kwh':None})
+        result[kind] = output
+    return result
 
 
 def daily_weather_forecast(items: list[dict], today: date, timezone: str, *, indoor: float = 23.0, daily_items: list[dict] | None = None, today_cutoff: datetime | None = None) -> list[dict]:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import pytest
 
-from custom_components.home_energy_intelligence.forecast import daily_weather_forecast, dhw_forecast, electricity, heating_cop, heating_demand, measured_through_cutoff
+from custom_components.home_energy_intelligence.forecast import daily_weather_forecast, dhw_forecast, electricity, heating_cop, heating_demand, measured_through_cutoff, period_forecasts, period_ranges
 from custom_components.home_energy_intelligence.database import EnergyDatabase
 from custom_components.home_energy_intelligence.timeutils import local_day_bounds
 
@@ -145,3 +145,42 @@ async def test_nowcast_combines_exact_measured_cutoff_and_remaining_weather(tmp_
     assert today['total_electricity_kwh'] == pytest.approx(4 + today['remaining_electricity_kwh'])
     assert today['expected_seconds'] == 23*3600
     assert len(result['days']) == 7
+
+
+def test_period_boundaries_across_new_year_and_seasons():
+    ranges=period_ranges(date(2027,1,1))
+    assert ranges['monthly'][0] == ('2026-12',date(2026,12,1),date(2026,12,31))
+    assert ranges['monthly'][-1] == ('2027-06',date(2027,6,1),date(2027,6,30))
+    assert ranges['seasonal'][1] == ('2026/2027',date(2026,9,1),date(2027,8,31))
+    assert ranges['yearly'][1] == ('2028',date(2028,1,1),date(2028,12,31))
+
+
+def test_period_forecast_nonoverlap_and_missing_actual_on_dst_day():
+    today=date(2026,10,25);start,end=local_day_bounds(date(2026,10,24),'Europe/Ljubljana')
+    record={'local_date':'2026-10-24','period_start_utc':start.isoformat(),'period_end_utc':end.isoformat(),'quality':'good','allocations':{'hp':{'meter_kwh':2,'quality':'good','measured':True,'source_provenance':{'energy_entity':'sensor.hp'},'authoritative_counter_source':'recorder_states'}}}
+    days=[]
+    for i in range(7):
+        days.append({'date':(today+timedelta(days=i)).isoformat(),'quality':'provisional','total_electricity_kwh':9 if i==0 else 10,'actual_ecodan_kwh':4 if i==0 else None,'remaining_electricity_kwh':5 if i==0 else None,'heating_electricity_kwh':3,'heating_thermal_kwh':9,'dhw_electricity_kwh':2,'dhw_thermal_kwh':6})
+    periods=period_forecasts(today,'Europe/Ljubljana',days,[record],'hp','sensor.hp')
+    current=periods['monthly'][1]
+    assert current['actual_kwh'] == 6 and current['weather_kwh'] == 65
+    assert current['climate_kwh'] is None and current['projected_kwh'] is None and current['missing_days'] == 23
+    assert periods['yearly'][1]['missing_days'] == 0 and periods['yearly'][1]['climate_days'] == 365
+    wrong=period_forecasts(today,'Europe/Ljubljana',days,[record],'hp','sensor.other')['monthly'][1]
+    assert wrong['actual_kwh'] == 4 and wrong['missing_days'] == 24
+
+
+def test_period_origin_and_revisions_survive_reopen_without_energy_writes(tmp_path):
+    db=EnergyDatabase(tmp_path/'period.sqlite3');db.initialize()
+    period={'start_date':'2027-01-01','end_date':'2027-01-31','projected_kwh':100}
+    periods={'monthly':[period]}
+    db.save_period_forecasts('2026-12-01T00:05:00+00:00','v1',periods,'2026-12-01')
+    db.save_period_forecasts('2026-12-01T01:05:00+00:00','v1',periods,'2026-12-01')
+    db.save_period_forecasts('2026-12-02T00:05:00+00:00','v1',{'monthly':[{**period,'projected_kwh':110}]},'2026-12-02')
+    versions=EnergyDatabase(db.path).period_forecast_versions(periods)['monthly:2027-01-01:2027-01-31']
+    assert versions['original']['period']['projected_kwh'] == 100
+    assert versions['latest']['period']['projected_kwh'] == 110
+    assert versions['original']['parameters']['climate_scenario_c']
+    with db.connect_readonly() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM forecast_snapshots WHERE provider='ecodan-period-revision-v03'").fetchone()[0] == 2
+        assert conn.execute('SELECT COUNT(*) FROM daily_records').fetchone()[0] == 0
