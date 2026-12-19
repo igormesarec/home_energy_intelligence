@@ -647,6 +647,21 @@ class EnergyDatabase:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
+    def save_energy_forecast(self, payload: dict[str, Any]) -> None:
+        """Append a bounded forecast snapshot; never mutate measured records."""
+        encoded = _canonical_json(payload)
+        with self.connect() as connection:
+            previous = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT 1", ("ecodan-v03",)).fetchone()
+            if previous and json.loads(previous[0]).get("input_checksum") == payload.get("input_checksum"):
+                return
+            connection.execute("INSERT INTO forecast_snapshots(created_at,provider,payload_json) VALUES (?,?,?)", (payload["issued_at"], "ecodan-v03", encoded))
+            connection.execute("DELETE FROM forecast_snapshots WHERE provider=? AND id NOT IN (SELECT id FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT 400)", ("ecodan-v03", "ecodan-v03"))
+
+    def recent_energy_forecasts(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self.connect_readonly() as connection:
+            rows = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? ORDER BY id DESC LIMIT ?", ("ecodan-v03", min(max(limit, 1), 30))).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
     def save_site_reconstruction(self, record: dict[str, Any]) -> None:
         """Store this independent versioned estimate without changing energy records."""
         with self.connect() as connection:

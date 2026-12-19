@@ -1047,7 +1047,21 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
     if (this.active === "settings") return this.settingsView();
     if (this.active === "thermal") return this.thermalView();
     if (this.active === "cop") return this.copView();
-    return this.roadmap("Forecasts", "Planned for V0.3", "Weather-dependent energy forecasts and uncertainty bands are intentionally deferred.");
+    return this.forecastView();
+  }
+
+  forecastView() {
+    const data=this.energyForecast;
+    if(!data)return `<section class="card page-card"><h2>Energy forecast</h2><button class="forecast-refresh">Load forecast</button><p>${esc(this.forecastError||'Forecast not loaded.')}</p></section>`;
+    const rows=(data.days||[]).map(row=>`<tr><td>${esc(row.date)}</td><td>${n(row.weather_mean_c)} / ${n(row.weather_min_c)} / ${n(row.weather_max_c)}</td><td>${n(row.flow_temperature_c)}</td><td>${n(row.heating_thermal_kwh)}</td><td>${n(row.heating_cop)}</td><td>${n(row.dhw_cop)}</td><td>${n(row.heating_electricity_kwh)}</td><td>${n(row.dhw_electricity_kwh)}</td><td>${n(row.total_electricity_kwh)}</td><td>${esc(row.quality)}</td></tr>`).join('');
+    const history=(data.snapshots||[]).map(item=>`<li>${esc(item.issued_at)} · ${esc(item.issuance_kind)} · ${esc(item.model_version)}</li>`).join('');
+    return `<section class="card page-card"><h2>Energy forecast</h2><button class="forecast-refresh">Refresh forecast</button><p class="warning">${data.stale?'Stale cached forecast. ':''}${esc(data.weather_error||'Provisional, uncalibrated model.')} ${esc((data.limitations||[]).join(' · '))}</p><p>Forecast weather temperatures are distinct from measured temperatures; missing evidence is unavailable. Original daily baseline and long-range projections are not yet available.</p><div class="table-wrap"><table><thead><tr><th>Date</th><th>Outdoor avg/min/max °C</th><th>Flow °C</th><th>Heat kWh thermal</th><th>Heating COP</th><th>DHW COP</th><th>Heat kWh electric</th><th>DHW kWh electric</th><th>Total kWh electric</th><th>Quality</th></tr></thead><tbody>${rows}</tbody></table></div><details><summary>Saved forecast revisions</summary><ul>${history||'<li>Unavailable</li>'}</ul></details></section>`;
+  }
+
+  async loadEnergyForecast() {
+    try {this.energyForecast=await this._hass.callWS({type:'home_energy_intelligence/energy_forecast'});this.forecastError=null;}
+    catch(error){this.forecastError=String(error?.message||error);}
+    this.render();
   }
 
   render() {
@@ -1063,7 +1077,8 @@ class HomeEnergyIntelligencePanel extends HTMLElement {
       const hide=()=>{chartDetail.hidden=true;};
       mark.addEventListener("pointerenter",show);mark.addEventListener("pointerleave",hide);mark.addEventListener("focus",show);mark.addEventListener("blur",hide);mark.addEventListener("click",show);
     });
-    this.shadowRoot.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => { this.active = button.dataset.tab; this.render(); if(this.active==="settings"&&this.settings?.configured)this.refreshElectricityRecoveryStatus(); if(this.active==="cop"&&!this.copSimpleData)this.loadCopSimple(); }));
+    this.shadowRoot.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => { this.active = button.dataset.tab; this.render(); if(this.active==="settings"&&this.settings?.configured)this.refreshElectricityRecoveryStatus(); if(this.active==="cop"&&!this.copSimpleData)this.loadCopSimple(); if(this.active==="forecasts"&&!this.energyForecast)this.loadEnergyForecast(); }));
+    this.shadowRoot.querySelector('.forecast-refresh')?.addEventListener('click',()=>this.loadEnergyForecast());
     this.shadowRoot.querySelectorAll('.cop-report-mode').forEach(button=>button.addEventListener('click',()=>{this.copReportMode=button.dataset.value;this.render();}));
     this.shadowRoot.querySelectorAll('.cop-report-source').forEach(button=>button.addEventListener('click',()=>{this.copReportSource=button.dataset.value;this.render();}));
     this.shadowRoot.querySelector('.cop-advanced')?.addEventListener('toggle',event=>{this.copAdvancedOpen=event.target.open;});

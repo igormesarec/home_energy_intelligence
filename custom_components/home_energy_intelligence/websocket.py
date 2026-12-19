@@ -38,6 +38,7 @@ from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence, parse_site_reconstruction
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
+from .forecast import MODEL_VERSION, daily_weather_forecast
 from .monthly import (
     build_rolling_month_report,
     monthly_metric_catalog,
@@ -93,6 +94,7 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_backfill_thermal_readings)
     websocket_api.async_register_command(hass, ws_monthly_report)
     websocket_api.async_register_command(hass, ws_monthly_report_csv)
+    websocket_api.async_register_command(hass, ws_energy_forecast)
     websocket_api.async_register_command(hass, ws_monthly_ecodan_snapshots)
     websocket_api.async_register_command(hass, ws_save_monthly_ecodan_snapshot)
     websocket_api.async_register_command(hass, ws_delete_monthly_ecodan_snapshot)
@@ -103,6 +105,51 @@ def _coordinator(hass):
     if not entries:
         return None
     return hass.data.get(DOMAIN, {}).get(entries[0].entry_id)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/energy_forecast"})
+@websocket_api.async_response
+async def ws_energy_forecast(hass, connection, msg):
+    """Fetch bounded hourly weather and persist explicitly provisional nowcasts."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    now = datetime.now(UTC)
+    local_today = now.astimezone(ZoneInfo(coordinator.timezone)).date()
+    entity = coordinator.config.get("weather_entity")
+    snapshots = await hass.async_add_executor_job(coordinator.database.recent_energy_forecasts)
+    error = None
+    try:
+        if not entity:
+            raise ValueError("No weather entity configured")
+        state = hass.states.get(entity)
+        if state is None or state.state in ("unavailable", "unknown"):
+            raise ValueError("Weather entity is unavailable")
+        unit = state.attributes.get("temperature_unit") or hass.config.units.temperature_unit
+        if unit not in ("°C", "C", "celsius"):
+            raise ValueError("Weather temperature unit is not Celsius")
+        response = await hass.services.async_call("weather", "get_forecasts", {"entity_id": entity, "type": "hourly"}, blocking=True, return_response=True)
+        items = (response or {}).get(entity, {}).get("forecast", [])
+        rows = daily_weather_forecast(items, local_today, coordinator.timezone)
+        if not any(row["quality"] == "provisional" for row in rows):
+            raise ValueError("No complete hourly forecast day is available")
+        parameters = {"heat_loss_kw_per_k": 0.26, "indoor_setpoint_c": 23.0, "gains_kw": 0.0, "flow_c": None, "fallback_heating_cop": 3.0}
+        fingerprint = hashlib.sha256(json.dumps({"date":local_today.isoformat(), "weather_entity":entity, "rows":rows, "parameters":parameters}, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        result = {"issued_at":now.isoformat(), "issuance_kind":"intraday_nowcast", "model_version":MODEL_VERSION, "model_status":"provisional_uncalibrated", "weather_entity":entity, "timezone":coordinator.timezone, "parameters":parameters, "days":rows, "input_checksum":fingerprint, "stale":False,
+                  "limitations":["Indoor setpoint is a provisional assumption; measured flow and DHW demand are unavailable", "Fallback COP may not capture defrost or backup heater use", "Today is unavailable unless complete weather covers the full local day; no actual energy is combined", "No baseline schedule, calibration or long-range climate profile is available"]}
+        await hass.async_add_executor_job(coordinator.database.save_energy_forecast, result)
+        snapshots = await hass.async_add_executor_job(coordinator.database.recent_energy_forecasts)
+    except Exception as exc:
+        error = str(exc) if isinstance(exc, ValueError) else "Weather forecast request failed"
+        result = dict(snapshots[0]) if snapshots else {"days":daily_weather_forecast([], local_today, coordinator.timezone), "limitations":[]}
+        result["stale"] = bool(snapshots)
+        if snapshots:
+            cached = {day["date"]: day for day in result.get("days", [])}
+            result["days"] = [cached.get(day["date"], day) for day in daily_weather_forecast([], local_today, coordinator.timezone)]
+    result["weather_error"] = error
+    result["snapshots"] = [{"issued_at":item.get("issued_at"), "issuance_kind":item.get("issuance_kind"), "model_version":item.get("model_version"), "days":item.get("days", [])} for item in snapshots]
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_preview", vol.Required("csv"): str})
