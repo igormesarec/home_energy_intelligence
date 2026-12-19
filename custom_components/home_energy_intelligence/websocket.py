@@ -32,7 +32,7 @@ from .configuration import (
 from .const import CONF_CYCLE_HOURS, DOMAIN
 from .checkpoint_replay import build_checkpoint_recorder_replay
 from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation_diagnostic
-from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics
+from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
 from .monthly import (
@@ -138,6 +138,24 @@ def _local_calendar_dates(timezone: str, now: datetime | None = None):
     """Return HA-local Today and the immediately completed Yesterday."""
     today = (now or datetime.now(UTC)).astimezone(ZoneInfo(timezone)).date()
     return today, today - timedelta(days=1)
+
+
+async def _site_recovery_overlay(hass, coordinator, start_date: str, end_date: str):
+    """Read bounded recovery evidence separately from authoritative records."""
+    reader = getattr(coordinator.database, "electricity_recovery_evidence_range", None)
+    occupied_reader = getattr(coordinator.database, "electricity_occupied_sources", None)
+    if not reader or not occupied_reader or not hasattr(coordinator, "_site_sources"):
+        return {}, "unavailable"
+    try:
+        first, last = date.fromisoformat(start_date), date.fromisoformat(end_date)
+        if last < first or (last-first).days >= 3660:
+            return {}, "date_range_exceeds_3660_days"
+        evidence = await hass.async_add_executor_job(lambda: reader(start_date, end_date, read_only=True))
+        occupied = set(await hass.async_add_executor_job(occupied_reader, start_date, end_date))
+        sources = {f"site.{key}": value for key, value in coordinator._site_sources().items() if value}
+        return daily_site_recovery_evidence(evidence, occupied, sources, coordinator.timezone), "available"
+    except Exception:
+        return {}, "recovery_evidence_read_failed"
 
 
 @websocket_api.websocket_command({
@@ -620,7 +638,16 @@ async def _monthly_report_payload(hass, coordinator, end_month: str, count: int 
         sources = {f"equipment.{item.equipment_id}": item.energy_entity for item in equipment_from_config(coordinator.config) if item.enabled and item.energy_entity}
         if hasattr(coordinator, "_site_sources"):
             sources.update({f"site.{key}": value for key, value in coordinator._site_sources().items() if value})
-        report["provisional_recovered"] = summarize_provisional_evidence(recovered, occupied, sources)
+        site_checked = daily_site_recovery_evidence(recovered, occupied, sources, coordinator.timezone)
+        safe_records = [item for item in recovered.get("records", [])
+                        if not str(item.get("source_key", "")).startswith("site.")
+                        or site_checked.get(item.get("local_date"), {}).get(str(item.get("source_key", "")).removeprefix("site."), {}).get("status") in {"provisional_partial", "overlapping_reference"}]
+        non_site_ambiguous = [item for item in recovered.get("ambiguous", []) if not str(item.get("source_key", "")).startswith("site.")]
+        report["provisional_recovered"] = summarize_provisional_evidence({**recovered, "records": safe_records, "ambiguous": non_site_ambiguous}, occupied, sources)
+        report["provisional_recovered"]["skipped"].extend(
+            {"local_date": day, "source_key": f"site.{key}", "reason": item.get("reason", "invalid_evidence")}
+            for day, entries in site_checked.items() for key, item in entries.items() if item.get("status") == "excluded"
+        )
         add_recovered_presentation_metrics(report, report["provisional_recovered"], _equipment(coordinator))
     return report
 
@@ -1068,6 +1095,7 @@ async def ws_history(hass, connection, msg):
     else:
         history_cutoff = None
 
+    site_recovery, site_recovery_status = {}, "unavailable"
     if start_date and end_date:
         stored_records = await hass.async_add_executor_job(
             coordinator.database.history_period, start_date, end_date
@@ -1089,8 +1117,15 @@ async def ws_history(hass, connection, msg):
             local_date=local_today.isoformat()
             if start_date <= local_today.isoformat() <= end_date else None,
         )
-        total = len(period_records)
-        records = list(reversed(period_records))[msg["offset"]:msg["offset"] + msg["limit"]]
+        site_recovery, site_recovery_status = await _site_recovery_overlay(hass, coordinator, start_date, end_date)
+        display_records = list(period_records)
+        present_dates = {item.get("local_date") for item in display_records}
+        display_records.extend({"local_date": day, "quality": "missing", "partial": True,
+                                "finalized": False, "temperature_only": True, "recovery_only": True}
+                               for day in site_recovery if day not in present_dates)
+        display_records.sort(key=lambda item: item["local_date"])
+        total = len(display_records)
+        records = list(reversed(display_records))[msg["offset"]:msg["offset"] + msg["limit"]]
     elif start_date or end_date or msg.get("offset"):
         records, total = await hass.async_add_executor_job(
             lambda: coordinator.database.history_range(
@@ -1103,6 +1138,9 @@ async def ws_history(hass, connection, msg):
             lambda: coordinator.database.history(limit=msg["limit"], before=msg.get("before"))
         )
         total = len(records)
+    if records and not (start_date and end_date):
+        days = [item["local_date"] for item in records]
+        site_recovery, site_recovery_status = await _site_recovery_overlay(hass, coordinator, min(days), max(days))
     temperature_source_ids = [item.source_id for item in _temperatures(coordinator) if item.enabled]
     required_temperature_ids = _representative_temperature_source_ids(coordinator)
     if start_date and end_date:
@@ -1161,14 +1199,15 @@ async def ws_history(hass, connection, msg):
         minimum_temperature_coverage=_response_temperature_coverage_minimum(coordinator),
     )
     connection.send_result(msg["id"], {
-        "records": [attach_canonical(derive_record_quality(
+        "records": [{**attach_canonical(derive_record_quality(
             record, equipment_ids=equipment_ids,
             temperature_source_ids=required_temperature_ids,
             timezone=coordinator.timezone,
             response_temperature_coverage_minimum=(
                 _response_temperature_coverage_minimum(coordinator)
             ),
-        ), equipment) for record in records],
+        ), equipment), "provisional_site": site_recovery.get(record.get("local_date"), {})} for record in records],
+        "site_recovery_status": site_recovery_status,
         "summary": attach_canonical(combined, equipment) if combined else None,
         "total": total, "offset": msg["offset"], "limit": msg["limit"],
         "summary_record_count": len(period_records),
@@ -1616,6 +1655,14 @@ async def ws_csv(hass, connection, msg):
             records, partial_today, local_date=local_today.isoformat()
         )
     equipment = _equipment(coordinator)
+    site_recovery, site_recovery_status = ({}, "unavailable")
+    if start_date and end_date:
+        site_recovery, site_recovery_status = await _site_recovery_overlay(hass, coordinator, start_date, end_date)
+        present_dates = {record.get("local_date") for record in records}
+        records.extend({"local_date": day, "quality": "missing", "partial": True,
+                        "finalized": False, "temperature_only": True, "recovery_only": True}
+                       for day in site_recovery if day not in present_dates)
+        records.sort(key=lambda item: item["local_date"])
     output = io.StringIO()
     fields = ["date", "household_kwh", "confirmed_heat_pump_heating_kwh",
               "assumed_heat_pump_heating_kwh", "estimated_heat_pump_heating_kwh", "estimated_dhw_kwh", "confirmed_ac_heating_kwh",
@@ -1628,7 +1675,9 @@ async def ws_csv(hass, connection, msg):
               "net_grid_balance_quality", "net_grid_balance_cutoff_utc",
               "complete", "quality", "partial", "finalized", "cutoff_utc",
               "date_coverage_percent", "meter_coverage_percent",
-              "allocation_coverage_percent", "allocation_coverage_known"]
+              "allocation_coverage_percent", "allocation_coverage_known",
+              "provisional_pv_kwh", "provisional_import_kwh", "provisional_export_kwh",
+              "provisional_site_evidence", "site_recovery_status"]
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for record in reversed(records):
@@ -1652,19 +1701,25 @@ async def ws_csv(hass, connection, msg):
             ),
         )
         allocation_coverage = row_coverage["allocation_coverage"]
+        site = site_recovery.get(record["local_date"], {})
         writer.writerow({"date": record["local_date"], **{
             key: energy.get(key) for key in fields if key not in {
                 "date", "quality", "partial", "finalized", "cutoff_utc",
                 "date_coverage_percent", "meter_coverage_percent",
                 "allocation_coverage_percent", "allocation_coverage_known",
+                "provisional_pv_kwh", "provisional_import_kwh", "provisional_export_kwh",
+                "provisional_site_evidence", "site_recovery_status",
             }
         }, "quality": record.get("quality"), "partial": record.get("partial", False),
            "finalized": record.get("finalized", True),
            "cutoff_utc": record.get("period_end_utc"),
-           "date_coverage_percent": row_coverage["date_coverage"]["coverage_percent"],
+           "date_coverage_percent": 0 if record.get("recovery_only") else row_coverage["date_coverage"]["coverage_percent"],
            "meter_coverage_percent": row_coverage["meter_coverage"]["coverage_percent"],
            "allocation_coverage_percent": allocation_coverage["coverage_percent"],
-           "allocation_coverage_known": allocation_coverage["coverage_known"]})
+           "allocation_coverage_known": allocation_coverage["coverage_known"],
+           **{f"provisional_{name}_kwh": (site.get(name, {}).get("value_kwh") if site.get(name, {}).get("status") == "provisional_partial" else None) for name in ("pv", "import", "export")},
+           "provisional_site_evidence": json.dumps(site, ensure_ascii=False, sort_keys=True),
+           "site_recovery_status": site_recovery_status})
     connection.send_result(msg["id"], {
         "filename": "home-energy-intelligence.csv", "csv": output.getvalue(),
         "record_count": len(records), "start_date": start_date, "end_date": end_date,

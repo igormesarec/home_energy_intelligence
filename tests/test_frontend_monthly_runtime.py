@@ -883,3 +883,12 @@ def test_house_estimated_heating_missing_is_not_treated_as_zero():
 panel.historySummary={energy:{confirmed_heat_pump_heating_kwh:1,assumed_heat_pump_heating_kwh:0,known_confirmed_heat_pump_heating_kwh:1,known_assumed_heat_pump_heating_kwh:0,estimated_heat_pump_heating_kwh:null,equipment:[]}};panel.v02Report={};panel.selectedPeriod={};process.stdout.write(panel.wholeHouseEnergyCard());
 """, {})
     assert 'Ecodan space heating</td><td><span class="missing">Unavailable</span>' in output
+
+def test_recovered_site_bars_are_separate_from_canonical_household():
+    output=run_panel(r"""
+panel.history=[{local_date:'2026-10-01',quality:'missing',energy:{pv_kwh:null,household_kwh:null,import_kwh:null,export_kwh:null},provisional_site:{pv:{status:'provisional_partial',value_kwh:47.248,source_entity_id:'sensor.pv',coverage_seconds:40020,expected_seconds:86400,mapping_status:'unverified historical mapping'},import:{status:'overlapping_reference',value_kwh:20},export:{status:'excluded',reason:'ambiguous_versions'}}}];panel.historyTotal=1;panel.historySummary={};
+process.stdout.write(panel.recentTable(panel.history)+panel.overviewSeries('pv')+panel.pvHistoryChart());
+""",{})
+    assert '47.2 kWh' in output and 'provisional partial' in output
+    assert 'sensor.pv' in output and 'exact missing intervals not recorded' in output
+    assert 'ambiguous_versions' in output and 'Recovered reference 20.0 kWh, non-additive' in output

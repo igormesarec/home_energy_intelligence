@@ -301,6 +301,76 @@ def summarize_provisional_evidence(evidence: dict[str, Any], excluded_dates: set
     return {"rows": list(groups.values()), "reference_rows": list(references.values()), "skipped": skipped}
 
 
+def daily_site_recovery_evidence(evidence: dict[str, Any], occupied: set,
+                                 source_entities: dict[str, str], timezone: str) -> dict[str, dict[str, Any]]:
+    """Expose non-additive source-day subtotals without inventing matching intervals."""
+    result: dict[str, dict[str, Any]] = {}
+    for rejected in evidence.get("ambiguous", []):
+        day, key = rejected.get("local_date"), rejected.get("source_key", "")
+        if day and key in {"site.pv", "site.import", "site.export"}:
+            result.setdefault(day, {})[key.removeprefix("site.")] = {"status": "excluded", "reason": rejected.get("reason", "ambiguous_versions")}
+    for record in evidence.get("records", []):
+        day, key = record.get("local_date"), record.get("source_key")
+        if not day or key not in {"site.pv", "site.import", "site.export"}:
+            continue
+        field = key.removeprefix("site.")
+        if field in result.get(day, {}):
+            result[day][field] = {"status": "excluded", "reason": "ambiguous_versions"}
+            continue
+        entry: dict[str, Any] = {"status": "excluded", "source_entity_id": record.get("source_entity_id")}
+        try:
+            expected_start, expected_end = local_day_bounds(date.fromisoformat(day), timezone)
+            begin = datetime.fromisoformat(record["interval_start_utc"])
+            end = datetime.fromisoformat(record["interval_end_utc"])
+            seconds = (expected_end - expected_start).total_seconds()
+            value, covered = record.get("meter_kwh"), record.get("meter_coverage_seconds")
+            if source_entities.get(key) != record.get("source_entity_id") or not source_entities.get(key):
+                raise ValueError("source_identity_mismatch")
+            if begin.tzinfo is None or end.tzinfo is None or begin != expected_start or end != expected_end:
+                raise ValueError("local_day_interval_mismatch")
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value < 0:
+                raise ValueError("invalid_meter_value")
+            if not isinstance(covered, (int, float)) or isinstance(covered, bool) or not isfinite(covered) or covered <= 0 or covered > seconds + 1e-6:
+                raise ValueError("invalid_meter_coverage")
+            overlap = (day, key) in occupied or (day, "*") in occupied or day in occupied
+            entry.update({"status": "overlapping_reference" if overlap else "provisional_partial",
+                          "value_kwh": value, "coverage_seconds": covered, "expected_seconds": seconds,
+                          "interval_start_utc": begin.isoformat(), "interval_end_utc": end.isoformat(),
+                          "missing_interval_details": "not_recorded", "counter_source": record.get("counter_source"),
+                          "mapping_status": record.get("historical_mapping_quality") or ("verified" if (record.get("mapping_applicability") or {}).get("status") == "verified" else "unavailable"),
+                          "quality": record.get("quality"), "rejected_count": record.get("rejected_count")})
+            recorded = (record.get("source_provenance") or {}).get("meter_supported_intervals_utc")
+            if recorded is not None:
+                if not isinstance(recorded, list) or not recorded:
+                    raise ValueError("invalid_supported_intervals")
+                windows = []
+                for interval in recorded:
+                    left = datetime.fromisoformat(interval["start"].replace("Z", "+00:00"))
+                    right = datetime.fromisoformat(interval["end"].replace("Z", "+00:00"))
+                    if left.tzinfo is None or right.tzinfo is None or not (expected_start <= left < right <= expected_end):
+                        raise ValueError("invalid_supported_intervals")
+                    windows.append((left, right))
+                merged = _interval_union(windows)
+                if abs(sum((right-left).total_seconds() for left, right in merged) - covered) > 1e-3:
+                    raise ValueError("supported_interval_coverage_mismatch")
+                missing, cursor = [], expected_start
+                for left, right in merged:
+                    if left > cursor:
+                        missing.append({"start_utc": cursor.isoformat(), "end_utc": left.isoformat()})
+                    cursor = max(cursor, right)
+                if cursor < expected_end:
+                    missing.append({"start_utc": cursor.isoformat(), "end_utc": expected_end.isoformat()})
+                entry["missing_interval_details"] = "recorded"
+                entry["missing_intervals_utc"] = missing
+            if overlap:
+                entry["reason"] = "existing_electrical_record"
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
+            entry = {"status": "excluded", "source_entity_id": record.get("source_entity_id")}
+            entry["reason"] = str(error) if isinstance(error, ValueError) else "invalid_evidence"
+        result.setdefault(day, {})[field] = entry
+    return result
+
+
 RECOVERED_METRICS = {
     "recovered_ecodan_meter_kwh": ("heat_pump", None),
     "recovered_ecodan_confirmed_heating_kwh": ("heat_pump", "confirmed_heating"),

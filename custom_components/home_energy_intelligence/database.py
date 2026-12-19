@@ -889,7 +889,7 @@ class EnergyDatabase:
 
     def electricity_occupied_sources(self, start_date: str, end_date: str) -> list[tuple[str, str]]:
         """Identify source-days already represented in stored electrical records."""
-        with self.connect() as connection:
+        with self.connect_readonly() as connection:
             rows = connection.execute("""SELECT local_date,payload_json FROM daily_records WHERE local_date BETWEEN ? AND ?
                 UNION ALL SELECT local_date,payload_json FROM hourly_records WHERE local_date BETWEEN ? AND ?""",
                 (start_date, end_date, start_date, end_date)).fetchall()
@@ -908,7 +908,7 @@ class EnergyDatabase:
                     if item.get("meter_kwh") is not None or item.get("categories"):
                         occupied.add((row["local_date"], f"equipment.{device}"))
                 for key, field in (("pv", "pv_kwh"), ("import", "import_kwh"), ("export", "export_kwh")):
-                    if payload.get(field) is not None:
+                    if payload.get(field) is not None or payload.get(f"known_{field}") is not None:
                         occupied.add((row["local_date"], f"site.{key}"))
             except (TypeError, ValueError):
                 occupied.add((row["local_date"], "*"))
