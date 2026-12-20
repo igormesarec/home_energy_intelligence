@@ -38,6 +38,8 @@ from .daily_allocation_diagnostic import checkpoint_diagnostic, daily_allocation
 from .electricity_recovery import prepare_recovery_day, summarize_provisional_evidence, add_recovered_presentation_metrics, recovered_heating_points, recovery_interval_diagnostics, daily_site_recovery_evidence, parse_site_reconstruction
 from .evidence_export import build_evidence_export, build_increment_trace_export
 from .live_mode_evidence import build_live_mode_evidence
+from .forecast import MODEL_VERSION, CLIMATE_SCENARIO_C, daily_weather_forecast, measured_through_cutoff, period_forecasts, period_ranges
+from .forecast_evolution import build_evolution
 from .monthly import (
     build_rolling_month_report,
     monthly_metric_catalog,
@@ -93,6 +95,8 @@ def async_register_websocket(hass) -> None:
     websocket_api.async_register_command(hass, ws_backfill_thermal_readings)
     websocket_api.async_register_command(hass, ws_monthly_report)
     websocket_api.async_register_command(hass, ws_monthly_report_csv)
+    websocket_api.async_register_command(hass, ws_energy_forecast)
+    websocket_api.async_register_command(hass, ws_forecast_evolution)
     websocket_api.async_register_command(hass, ws_monthly_ecodan_snapshots)
     websocket_api.async_register_command(hass, ws_save_monthly_ecodan_snapshot)
     websocket_api.async_register_command(hass, ws_delete_monthly_ecodan_snapshot)
@@ -103,6 +107,156 @@ def _coordinator(hass):
     if not entries:
         return None
     return hass.data.get(DOMAIN, {}).get(entries[0].entry_id)
+
+
+async def async_generate_energy_forecast(hass, coordinator, now, kind="intraday_nowcast"):
+    """Generate and persist a distinct baseline or nowcast using bounded inputs."""
+    local_today = now.astimezone(ZoneInfo(coordinator.timezone)).date()
+    entity = coordinator.config.get("weather_entity")
+    pumps = [item for item in equipment_from_config(coordinator.config) if item.enabled and item.kind == 'heat_pump' and item.energy_entity]
+    pump = pumps[0] if len(pumps) == 1 else None
+    snapshots = await hass.async_add_executor_job(coordinator.database.recent_energy_forecasts)
+    error = None
+    try:
+        if not entity:
+            raise ValueError("No weather entity configured")
+        state = hass.states.get(entity)
+        if state is None or state.state in ("unavailable", "unknown"):
+            raise ValueError("Weather entity is unavailable")
+        unit = state.attributes.get("temperature_unit") or hass.config.units.temperature_unit
+        if unit not in ("°C", "C", "celsius"):
+            raise ValueError("Weather temperature unit is not Celsius")
+        async def weather(resolution):
+            try:
+                response = await hass.services.async_call("weather", "get_forecasts", {"entity_id": entity, "type": resolution}, blocking=True, return_response=True)
+                return (response or {}).get(entity, {}).get("forecast", [])
+            except Exception:
+                return []
+        items = await weather("hourly")
+        daily = await weather("daily")
+        actual = None
+        if kind == "intraday_nowcast":
+            start, _ = local_day_bounds(local_today, coordinator.timezone)
+            cutoff = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+            if len(pumps) == 1 and cutoff > start:
+                try:
+                    hourly = await hass.async_add_executor_job(coordinator.database.hourly_range, start, cutoff)
+                    actual = measured_through_cutoff(hourly, start, cutoff, pumps[0].equipment_id, pumps[0].energy_entity)
+                    if actual and actual[1] != cutoff:
+                        actual = None
+                except Exception:
+                    actual = None
+        rows = daily_weather_forecast(items, local_today, coordinator.timezone, daily_items=daily, today_cutoff=actual[1] if actual else None)
+        if kind == "intraday_nowcast":
+            if actual:
+                rows[0]['actual_ecodan_kwh'] = actual[0]
+                rows[0]['actual_cutoff_utc'] = actual[1].isoformat()
+                rows[0]['remaining_electricity_kwh'] = rows[0]['total_electricity_kwh']
+                if rows[0]['total_electricity_kwh'] is not None:
+                    rows[0]['total_electricity_kwh'] += actual[0]
+            else:
+                rows[0]['actual_ecodan_kwh'] = None
+                rows[0]['total_electricity_kwh'] = None
+                rows[0]['quality'] = 'unavailable_actual'
+        if not any(row["quality"] == "provisional" for row in rows):
+            raise ValueError("No complete hourly forecast day is available")
+        if kind == 'daily_baseline' and rows[0]['total_electricity_kwh'] is None:
+            raise ValueError("Today's full-day weather forecast is unavailable")
+        parameters = {"heat_loss_kw_per_k": 0.26, "indoor_setpoint_c": 23.0, "gains_kw": 0.0, "flow_c": None, "fallback_heating_cop": 3.0, "dhw_thermal_kwh_per_day":12.0, "dhw_cop_may_september":3.8, "dhw_cop_other_months":3.0}
+        fingerprint = hashlib.sha256(json.dumps({"date":local_today.isoformat(), "kind":kind, "weather_entity":entity, "equipment_id":pump.equipment_id if pump else None, "energy_entity":pump.energy_entity if pump else None, "rows":rows, "parameters":parameters}, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        result = {"issued_at":now.isoformat(), "issuance_date":local_today.isoformat(), "issuance_kind":kind, "model_version":MODEL_VERSION, "model_status":"provisional_uncalibrated", "weather_entity":entity, "equipment_id":pump.equipment_id if pump else None, "energy_entity":pump.energy_entity if pump else None, "timezone":coordinator.timezone, "parameters":parameters, "days":rows, "input_checksum":fingerprint, "stale":False,
+                  "limitations":["Indoor setpoint and DHW demand and COP are provisional assumptions; measured flow unavailable", "No separate auxiliary allowance is added; fallback COP may not capture defrost or backup heater use", "Today's total requires contiguous validated meter data and weather after its cutoff", "Calibration and measured climate profiles are unavailable; period climate is an illustrative scenario"]}
+        await hass.async_add_executor_job(coordinator.database.save_energy_forecast, result)
+        snapshots = await hass.async_add_executor_job(coordinator.database.recent_energy_forecasts)
+    except Exception as exc:
+        error = str(exc) if isinstance(exc, ValueError) else "Weather forecast request failed"
+        result = dict(snapshots[0]) if snapshots else {"days":daily_weather_forecast([], local_today, coordinator.timezone), "limitations":[]}
+        result["stale"] = bool(snapshots)
+        if snapshots:
+            cached = {day["date"]: day for day in result.get("days", [])}
+            result["days"] = [cached.get(day["date"], day) for day in daily_weather_forecast([], local_today, coordinator.timezone)]
+    result["weather_error"] = error
+    # Bounded cached read of stored daily evidence; no Recorder scan and no historical writes.
+    try:
+        earliest = period_ranges(local_today)['seasonal'][0][1].isoformat()
+        cached = getattr(coordinator, '_forecast_period_history', None)
+        if cached is None or cached[0] != local_today or (now-cached[1]).total_seconds() >= 3600:
+            records = await hass.async_add_executor_job(coordinator.database.history_period, earliest, (local_today-timedelta(days=1)).isoformat())
+            coordinator._forecast_period_history = (local_today, now, records)
+        else:
+            records = cached[2]
+        period_days = result['days'] if not error else daily_weather_forecast([], local_today, coordinator.timezone)
+        periods = period_forecasts(local_today, coordinator.timezone, period_days, records, pump.equipment_id if pump else None, pump.energy_entity if pump else None)
+        result['periods'] = periods
+        result['climate_scenario_c'] = CLIMATE_SCENARIO_C
+        if not error:
+            await hass.async_add_executor_job(coordinator.database.save_period_forecasts, now.isoformat(), MODEL_VERSION, periods, local_today.isoformat(), entity, pump.equipment_id if pump else None, pump.energy_entity if pump else None, coordinator.timezone)
+        result['period_versions'] = await hass.async_add_executor_job(coordinator.database.period_forecast_versions, periods)
+    except Exception:
+        result['periods'] = None
+        result['period_error'] = 'Period forecast or measured-history evidence unavailable'
+    baselines = await hass.async_add_executor_job(coordinator.database.recent_energy_forecast_baselines) if hasattr(coordinator.database, 'recent_energy_forecast_baselines') else []
+    result["baselines"] = [{"issued_at":item.get("issued_at"), "issuance_date":item.get("issuance_date"), "days":item.get("days", [])} for item in baselines]
+    result["snapshots"] = [{"issued_at":item.get("issued_at"), "issuance_kind":item.get("issuance_kind"), "model_version":item.get("model_version"), "days":item.get("days", [])} for item in snapshots]
+    return result
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/energy_forecast"})
+@websocket_api.async_response
+async def ws_energy_forecast(hass, connection, msg):
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_configured", "Integration is not configured")
+        return
+    result = await async_generate_energy_forecast(hass, coordinator, datetime.now(UTC))
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required('type'): f'{DOMAIN}/forecast_evolution', vol.Required('target_date'): str,
+                                  vol.Required('horizon'): vol.In(('monthly','seasonal','yearly')), vol.Required('period_start'): str})
+@websocket_api.async_response
+async def ws_forecast_evolution(hass, connection, msg):
+    """Bounded, read-only snapshot and finalized meter comparison."""
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg['id'], 'not_configured', 'Integration is not configured')
+        return
+    now = datetime.now(UTC)
+    today = now.astimezone(ZoneInfo(coordinator.timezone)).date()
+    try:
+        target_day = date.fromisoformat(msg['target_date'])
+        if not today-timedelta(days=366) <= target_day <= today+timedelta(days=6):
+            raise ValueError('Select a target date within the previous year or next six days')
+        horizon = msg['horizon']
+        period = next((p for p in period_ranges(today)[horizon] if p[1].isoformat() == msg['period_start']), None)
+        if period is None:
+            raise ValueError('Select an available period')
+        _, start, end = period
+        target = f'{horizon}:{start.isoformat()}:{end.isoformat()}'
+        snapshot_start = min(today-timedelta(days=96), target_day-timedelta(days=6))
+        snapshots = await hass.async_add_executor_job(coordinator.database.forecast_evolution_snapshots, snapshot_start.isoformat(), today.isoformat(), target)
+        history_start = min(today-timedelta(days=96), target_day, start)
+        records = await hass.async_add_executor_job(coordinator.database.history_period, history_start.isoformat(), (today-timedelta(days=1)).isoformat()) if history_start < today else []
+        pumps = [item for item in equipment_from_config(coordinator.config) if item.enabled and item.kind == 'heat_pump' and item.energy_entity]
+        pump = pumps[0] if len(pumps) == 1 else None
+        current_actual = None
+        if pump and start <= today <= end:
+            day_start, _ = local_day_bounds(today, coordinator.timezone)
+            cutoff = now.replace(minute=0, second=0, microsecond=0)
+            if cutoff > day_start:
+                hourly = await hass.async_add_executor_job(coordinator.database.hourly_range, day_start, cutoff)
+                current_actual = measured_through_cutoff(hourly, day_start, cutoff, pump.equipment_id, pump.energy_entity)
+                if current_actual and current_actual[1] != cutoff:
+                    current_actual = None
+        result = build_evolution(target_day, today, coordinator.timezone, pump.equipment_id if pump else None, pump.energy_entity if pump else None,
+                                 records, snapshots, horizon, start, end, current_actual)
+    except (ValueError, KeyError) as error:
+        connection.send_error(msg['id'], 'invalid_evolution', str(error))
+        return
+    except Exception:
+        connection.send_error(msg['id'], 'evolution_unavailable', 'Forecast history or measured evidence is unavailable')
+        return
+    connection.send_result(msg['id'], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_reconstruction_preview", vol.Required("csv"): str})
