@@ -41,10 +41,49 @@ def test_dhw_and_daily_weather_fallback_are_explicit():
     assert dhw_forecast(date(2026, 11, 1), .5) == pytest.approx((6, 3, 2))
     forecast = [{'datetime':'2026-11-01T00:00:00+01:00','temperature':10,'templow':2,'temperature_mean':6}]
     row = daily_weather_forecast([], date(2026, 11, 1), 'Europe/Ljubljana', daily_items=forecast)[0]
-    assert row['weather_source'] == 'daily' and row['weather_mean_c'] == 6 and row['quality'] == 'provisional'
+    assert row['weather_source'] == 'daily_provider_mean' and row['weather_mean_c'] == 6 and row['quality'] == 'provisional'
     del forecast[0]['temperature_mean']
     row = daily_weather_forecast([], date(2026, 11, 1), 'Europe/Ljubljana', daily_items=forecast)[0]
-    assert row['weather_mean_c'] is None and row['total_electricity_kwh'] is None and row['weather_min_c'] == 2
+    assert row['weather_source'] == 'daily_estimated_mean' and row['weather_mean_c'] == 6
+    assert row['total_electricity_kwh'] is not None and 'additional uncertainty' in row['weather_uncertainty']
+
+
+def test_daily_min_max_weather_estimate_rejects_missing_or_reversed_bounds():
+    day=date(2026,12,22)
+    item={'datetime':'2026-12-22T00:00:00+01:00','temperature':8,'templow':2}
+    rows=daily_weather_forecast([],day,'Europe/Ljubljana',daily_items=[item])
+    assert len(rows)==7 and rows[0]['weather_mean_c']==5 and rows[0]['weather_source']=='daily_estimated_mean'
+    assert rows[0]['heating_thermal_kwh'] == pytest.approx(.26*(23-5)*24)
+    assert rows[0]['total_electricity_kwh'] == pytest.approx(.26*18*24/3+12/3)
+    assert rows[4]['weather_source']=='missing_weather' and rows[4]['total_electricity_kwh'] is None
+    item['templow']=9
+    invalid=daily_weather_forecast([],day,'Europe/Ljubljana',daily_items=[item])[0]
+    assert invalid['weather_source']=='daily_invalid_min_max' and invalid['total_electricity_kwh'] is None
+
+
+def test_partial_daily_meter_visible_without_promoting_strict_total():
+    day=date(2026,11,13);start,end=local_day_bounds(day,'Europe/Ljubljana')
+    allocation={'meter_kwh':20.56139,'quality':'good','measured':True,'reset_count':0,'rejected_count':0,'source_provenance':{'energy_entity':'sensor.hp'},'authoritative_counter_source':'recorder_states'}
+    record={'local_date':day.isoformat(),'period_start_utc':start.isoformat(),'period_end_utc':end.isoformat(),'quality':'partial','allocations':{'hp':allocation},'provenance':{'counter_collection':{'equipment.hp.energy':'recorder_states'}}}
+    result=period_forecasts(date(2026,12,20),'Europe/Ljubljana',[],[record],'hp','sensor.hp')['monthly'][0]
+    assert result['actual_kwh'] is None and result['actual_known_kwh']==pytest.approx(20.56139)
+    assert result['actual_known_days']==1 and result['missing_days']==30 and result['projected_kwh'] is None
+    assert result['actual_exclusion_reasons']['overall_record_quality_not_good']==1
+    assert result['actual_exclusion_reasons']['meter_boundary_coverage_not_independently_recorded']==1
+    allocation['quality']='partial'
+    classified=period_forecasts(date(2026,12,20),'Europe/Ljubljana',[],[record],'hp','sensor.hp')['monthly'][0]
+    assert classified['actual_known_kwh']==pytest.approx(20.56139)
+    assert classified['actual_exclusion_reasons']['equipment_allocation_quality_not_good']==1
+    allocation['source_provenance']['energy_entity']='sensor.other'
+    rejected=period_forecasts(date(2026,12,20),'Europe/Ljubljana',[],[record],'hp','sensor.hp')['monthly'][0]
+    assert rejected['actual_known_kwh'] is None and rejected['actual_exclusion_reasons']['source_identity_mismatch']==1
+
+
+def test_current_month_known_meter_survives_missing_weather_remainder():
+    today=date(2026,12,20)
+    current={'date':today.isoformat(),'actual_ecodan_kwh':7.5,'remaining_electricity_kwh':None,'total_electricity_kwh':None,'quality':'unavailable'}
+    row=period_forecasts(today,'Europe/Ljubljana',[current],[],'hp','sensor.hp')['monthly'][1]
+    assert row['actual_kwh']==7.5 and row['actual_known_kwh']==7.5 and row['projected_kwh'] is None
 
 
 def test_measured_cutoff_requires_contiguous_source_and_forecast_starts_at_cutoff():
