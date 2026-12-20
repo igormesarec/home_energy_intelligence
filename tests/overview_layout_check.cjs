@@ -49,6 +49,16 @@ const path = require('path');
     });
     console.log('reconstruction',width,JSON.stringify(reconstruction));
     if(reconstruction.pageOverflow||!reconstruction.chartContained||!reconstruction.tableContained||reconstruction.rows!==31)process.exitCode=1;
+    const evolution=await page.evaluate(()=>{
+      const Panel=customElements.get('home-energy-intelligence-panel'),panel=new Panel();
+      panel.energyForecast={days:[{date:'2026-10-25'}],periods:{monthly:[{label:'2026-10',start_date:'2026-10-01',end_date:'2026-10-31',quality:'partial',missing_days:1}]}};
+      panel.forecastEvolution={target_date:'2026-10-25',daily_actual_kwh:10,daily_vintages:Array.from({length:7},(_,i)=>({lead_days:6-i,issuance_date:`2026-10-${19+i}`,forecast_kwh:i===2?null:12,actual_kwh:10,error_kwh:2,status:'available'})),daily_accuracy:[],period:{horizon:'monthly',start_date:'2026-10-01',end_date:'2026-10-31',missing_actual_days:1,final_actual_kwh:10,revisions:[{issued_at:'2026-10-01T00:05:00Z',lead_days:0,forecast_kwh:12,error_kwh:2,source_verified:true}],accuracy:[]}};
+      document.body.innerHTML='';document.body.append(panel);panel.shadowRoot.innerHTML=`<style>${Panel.styles}</style><main>${panel.forecastView()}</main>`;
+      const root=panel.shadowRoot,areas=[...root.querySelectorAll('.table-wrap,.series-scroll')];
+      return {pageOverflow:document.documentElement.scrollWidth>innerWidth,contained:areas.every(e=>e.getBoundingClientRect().right<=innerWidth+1),charts:root.querySelectorAll('svg').length};
+    });
+    console.log('evolution',width,JSON.stringify(evolution));
+    if(evolution.pageOverflow||!evolution.contained||evolution.charts!==2)process.exitCode=1;
   }
   await browser.close();
 })().catch(e=>{console.error(e);process.exitCode=1});

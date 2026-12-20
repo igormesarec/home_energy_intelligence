@@ -672,7 +672,19 @@ class EnergyDatabase:
             rows = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.issuance_kind')='daily_baseline' ORDER BY id DESC LIMIT 7", ("ecodan-v03",)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def save_period_forecasts(self, issued_at: str, model_version: str, periods: dict, today: str, weather_entity: str | None = None) -> None:
+    def forecast_evolution_snapshots(self, start: str, end: str, target: str) -> dict:
+        """Return bounded immutable baseline vintages and exact-target revisions."""
+        with self.connect_readonly() as connection:
+            baselines = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.issuance_kind')='daily_baseline' AND json_extract(payload_json,'$.issuance_date') BETWEEN ? AND ? ORDER BY json_extract(payload_json,'$.issuance_date'),id LIMIT 401", ('ecodan-v03',start,end)).fetchall()
+            revisions = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? ORDER BY id LIMIT 201", ('ecodan-period-revision-v03',target)).fetchall()
+            origin = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? LIMIT 1", ('ecodan-period-origin-v03',target)).fetchone()
+            truncated = len(revisions) > 200
+            if truncated:
+                latest = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? ORDER BY id DESC LIMIT 1", ('ecodan-period-revision-v03',target)).fetchone()
+                revisions = [*revisions[:199], latest]
+        return {'baselines':[json.loads(row[0]) for row in baselines[:400]], 'baselines_truncated':len(baselines)>400, 'revisions':[json.loads(row[0]) for row in revisions], 'revisions_truncated':truncated, 'origin':json.loads(origin[0]) if origin else None}
+
+    def save_period_forecasts(self, issued_at: str, model_version: str, periods: dict, today: str, weather_entity: str | None = None, equipment_id: str | None = None, energy_entity: str | None = None, timezone: str | None = None) -> None:
         """Keep first-issued period forecasts and append distinct bounded revisions."""
         from .forecast import CLIMATE_SCENARIO_C, DHW_THERMAL_KWH_PER_DAY
         with self.connect() as connection:
@@ -682,8 +694,8 @@ class EnergyDatabase:
                     if period['end_date'] < today:
                         continue
                     target = f"{horizon}:{period['start_date']}:{period['end_date']}"
-                    body = {'target':target, 'horizon':horizon, 'period':period, 'issued_at':issued_at, 'model_version':model_version, 'weather_entity':weather_entity, 'climate_scenario':'illustrative monthly temperatures, not weather forecasts', 'parameters':{'climate_scenario_c':CLIMATE_SCENARIO_C, 'heat_loss_kw_per_k':0.26, 'indoor_setpoint_c':23.0, 'gains_kw':0.0, 'fallback_heating_cop':3.0, 'dhw_thermal_kwh_per_day':DHW_THERMAL_KWH_PER_DAY, 'dhw_cop_may_september':3.8, 'dhw_cop_other_months':3.0}}
-                    body['input_checksum'] = _checksum(_canonical_json({'target':target, 'model_version':model_version, 'weather_entity':weather_entity, 'period':period}))
+                    body = {'target':target, 'horizon':horizon, 'period':period, 'issued_at':issued_at, 'model_version':model_version, 'weather_entity':weather_entity, 'equipment_id':equipment_id, 'energy_entity':energy_entity, 'timezone':timezone, 'climate_scenario':'illustrative monthly temperatures, not weather forecasts', 'parameters':{'climate_scenario_c':CLIMATE_SCENARIO_C, 'heat_loss_kw_per_k':0.26, 'indoor_setpoint_c':23.0, 'gains_kw':0.0, 'fallback_heating_cop':3.0, 'dhw_thermal_kwh_per_day':DHW_THERMAL_KWH_PER_DAY, 'dhw_cop_may_september':3.8, 'dhw_cop_other_months':3.0}}
+                    body['input_checksum'] = _checksum(_canonical_json({'target':target, 'model_version':model_version, 'weather_entity':weather_entity, 'equipment_id':equipment_id, 'energy_entity':energy_entity, 'timezone':timezone, 'period':period}))
                     for provider in ('ecodan-period-origin-v03', 'ecodan-period-revision-v03'):
                         existing = connection.execute("SELECT payload_json FROM forecast_snapshots WHERE provider=? AND json_extract(payload_json,'$.target')=? ORDER BY id DESC LIMIT 1", (provider,target)).fetchone()
                         if existing and (provider.endswith('origin-v03') or json.loads(existing[0]).get('input_checksum') == body['input_checksum']):

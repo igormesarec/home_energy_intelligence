@@ -37,6 +37,16 @@ panel.energyForecast={days:[],climate_scenario_c:[0,2,6],periods:{monthly:[{labe
     assert 'first' in output and 'latest' in output
 
 
+def test_forecast_evolution_shows_missing_vintages_and_separate_final_actual():
+    output = run_panel(r"""
+const data={target_date:'2026-10-25',daily_actual_kwh:10,daily_vintages:[{lead_days:6,issuance_date:'2026-10-19',forecast_kwh:12,actual_kwh:10,error_kwh:2,status:'available'},{lead_days:5,issuance_date:'2026-10-20',forecast_kwh:null,actual_kwh:10,error_kwh:null,status:'unavailable'}],daily_accuracy:[{lead_days:6,samples:1,mae:2,rmse:2,bias:2}],period:{horizon:'monthly',start_date:'2026-10-01',end_date:'2026-10-31',actual_to_date_kwh:10,missing_actual_days:1,final_actual_kwh:null,current_day_actual_status:'unavailable',revisions:[],accuracy:[]}};process.stdout.write(panel.forecastEvolutionView(data));
+""", {})
+    assert 'D-6' in output and 'D-5' in output and 'unavailable' in output
+    assert 'Baselines only; intraday nowcasts are separate' in output
+    assert 'Forecast revisions and finalized actual electricity' in output
+    assert 'finalized actual —' in output and 'MAE kWh' in output
+
+
 def test_reconstruction_is_separate_and_exported_without_mutating_authoritative_values():
     result = json.loads(run_panel(r"""
 (async()=>{const source={value_kwh:4,quality:'observed_day_partial_boundaries',first_local:'2026-10-25T00:01+02:00',last_local:'2026-10-25T23:59+01:00',start_gap_min:1,end_gap_min:1};panel.siteReconstruction={month:'2026-10',rows:[{local_date:'2026-10-25',sources:{pv:source,import:source,export:source},household_indicative_kwh:4}]};panel.selectedPeriod={start_date:'2026-10-01',end_date:'2026-10-31'};panel.historySummary={energy:{pv_kwh:10}};const html=panel.reconstructionView();let blob;global.URL={createObjectURL:b=>(blob=b,''),revokeObjectURL:()=>{}};global.document={createElement:()=>({click:()=>{}})};panel.exportReconstructionCsv();process.stdout.write(JSON.stringify({html,csv:await blob.text(),authoritative:panel.historySummary.energy.pv_kwh}));})();
