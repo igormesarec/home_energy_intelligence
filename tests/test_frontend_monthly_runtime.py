@@ -47,6 +47,16 @@ const data={target_date:'2026-10-25',daily_actual_kwh:10,daily_vintages:[{lead_d
     assert 'finalized actual —' in output and 'MAE kWh' in output
 
 
+def test_forecast_shows_estimated_weather_and_nonadditive_meter_subtotal():
+    output = run_panel(r"""
+panel.energyForecast={days:[{date:'2026-12-22',weather_mean_c:5,weather_min_c:2,weather_max_c:8,weather_source:'daily_estimated_mean',weather_uncertainty:'Daily mean estimated from forecast minimum and maximum; additional uncertainty.',quality:'provisional'}],periods:{monthly:[{label:'2026-11',start_date:'2026-11-01',end_date:'2026-11-30',actual_kwh:30.71369,actual_known_kwh:871.78074,actual_known_days:30,actual_exclusion_reasons:{overall_record_quality_not_good:29,equipment_allocation_quality_not_good:10},missing_days:29,quality:'partial'}]}};process.stdout.write(panel.forecastView());
+""", {})
+    assert 'Estimated daily mean from min/max' in output and 'additional uncertainty' in output
+    assert 'Known meter subtotal 871.8 kWh (30 days; includes eligible actual)' in output
+    assert 'overall record quality not good: 29' in output and 'equipment allocation quality not good: 10' in output
+    assert 'not additive' in output and '29 missing days' in output
+
+
 def test_reconstruction_is_separate_and_exported_without_mutating_authoritative_values():
     result = json.loads(run_panel(r"""
 (async()=>{const source={value_kwh:4,quality:'observed_day_partial_boundaries',first_local:'2026-10-25T00:01+02:00',last_local:'2026-10-25T23:59+01:00',start_gap_min:1,end_gap_min:1};panel.siteReconstruction={month:'2026-10',rows:[{local_date:'2026-10-25',sources:{pv:source,import:source,export:source},household_indicative_kwh:4}]};panel.selectedPeriod={start_date:'2026-10-01',end_date:'2026-10-31'};panel.historySummary={energy:{pv_kwh:10}};const html=panel.reconstructionView();let blob;global.URL={createObjectURL:b=>(blob=b,''),revokeObjectURL:()=>{}};global.document={createElement:()=>({click:()=>{}})};panel.exportReconstructionCsv();process.stdout.write(JSON.stringify({html,csv:await blob.text(),authoritative:panel.historySummary.energy.pv_kwh}));})();

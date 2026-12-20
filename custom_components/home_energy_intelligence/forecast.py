@@ -97,6 +97,52 @@ def valid_daily_meter(row: dict, day: date, timezone: str, equipment_id: str, en
         return None
 
 
+def daily_meter_diagnostic(row: dict | None, day: date, timezone: str, equipment_id: str | None, entity_id: str | None) -> dict:
+    """Explain strict exclusions and identify a non-additive known meter subtotal."""
+    if not row:
+        return {'eligible_kwh':None, 'known_kwh':None, 'reasons':['missing_daily_record']}
+    reasons = []
+    allocation = (row.get('allocations') or {}).get(equipment_id) or {}
+    if not allocation: reasons.append('missing_equipment_allocation')
+    if row.get('quality') != 'good': reasons.append('overall_record_quality_not_good')
+    if allocation.get('quality') != 'good': reasons.append('equipment_allocation_quality_not_good')
+    if row.get('partial') is True or row.get('finalized') is False: reasons.append('period_not_finalized')
+    if row.get('provisional') is True or row.get('temperature_only') is True: reasons.append('non_authoritative_record')
+    if allocation.get('measured') is not True: reasons.append('meter_not_measured')
+    if not entity_id or allocation.get('source_provenance', {}).get('energy_entity') != entity_id: reasons.append('source_identity_mismatch')
+    source = allocation.get('authoritative_counter_source')
+    if source in (None, 'unavailable', 'recorder_states_unreliable'): reasons.append('counter_source_unavailable_or_unreliable')
+    try:
+        day_start, day_end = local_day_bounds(day, timezone)
+        left = datetime.fromisoformat(row['period_start_utc'].replace('Z','+00:00'))
+        right = datetime.fromisoformat(row['period_end_utc'].replace('Z','+00:00'))
+        if left.tzinfo is None or right.tzinfo is None: raise ValueError('naive interval')
+        left, right = left.astimezone(UTC), right.astimezone(UTC)
+        within_day = day_start <= left < right <= day_end
+        if left != day_start or right != day_end: reasons.append('local_day_interval_incomplete')
+    except (KeyError, TypeError, ValueError, OverflowError):
+        within_day = False
+        reasons.append('invalid_local_day_interval')
+    try:
+        meter = float(allocation['meter_kwh'])
+        if isinstance(allocation['meter_kwh'], bool) or not math.isfinite(meter) or meter < 0: raise ValueError('invalid meter')
+    except (KeyError, TypeError, ValueError, OverflowError):
+        meter = None
+        reasons.append('invalid_or_missing_meter')
+    eligible = valid_daily_meter(row, day, timezone, equipment_id, entity_id) if equipment_id and entity_id and not row.get('provisional') and not row.get('temperature_only') else None
+    collection = (row.get('provenance') or {}).get('counter_collection') or {}
+    source_matches = source in {'recorder_states', 'recorder_statistics'} and collection.get(f'equipment.{equipment_id}.energy') == source
+    known = (meter if within_day and meter is not None and row.get('quality') in {'good','partial'}
+             and allocation.get('quality') in {'good','partial'} and allocation.get('measured') is True
+             and not row.get('provisional') and not row.get('temperature_only') and entity_id
+             and allocation.get('source_provenance', {}).get('energy_entity') == entity_id and source_matches
+             and allocation.get('reset_count') == 0 and allocation.get('rejected_count') == 0 else None)
+    if eligible is None and known is not None:
+        reasons.append('meter_boundary_coverage_not_independently_recorded')
+    if eligible is None and not reasons: reasons.append('strict_meter_eligibility_failed')
+    return {'eligible_kwh':eligible, 'known_kwh':known if known is not None else eligible, 'reasons':reasons}
+
+
 def period_forecasts(today: date, timezone: str, days: list[dict], records: list[dict], equipment_id: str | None, entity_id: str | None) -> dict:
     """Sum disjoint measured, supported weather and explicit future climate days."""
     weather = {row['date']: row for row in days}
@@ -107,18 +153,26 @@ def period_forecasts(today: date, timezone: str, days: list[dict], records: list
         for label, start, end in periods:
             measured = weather_kwh = climate_kwh = heat_e = heat_q = dhw_e = dhw_q = 0.0
             measured_count = weather_count = climate_count = missing = 0
+            known_measured, known_count, exclusions = 0.0, 0, {}
             current = start
             while current <= end:
                 value = None
                 if current < today:
                     record = actual.get(current.isoformat())
-                    value = valid_daily_meter(record, current, timezone, equipment_id, entity_id) if record and equipment_id and entity_id else None
+                    evidence = daily_meter_diagnostic(record, current, timezone, equipment_id, entity_id)
+                    value = evidence['eligible_kwh']
+                    if evidence['known_kwh'] is not None:
+                        known_measured += evidence['known_kwh']; known_count += 1
+                    if value is None:
+                        for reason in evidence['reasons']: exclusions[reason] = exclusions.get(reason, 0) + 1
                     if value is not None:
                         measured += value; measured_count += 1
                 elif current == today:
                     row = weather.get(current.isoformat(), {})
-                    if row.get('actual_ecodan_kwh') is not None and row.get('remaining_electricity_kwh') is not None and row.get('total_electricity_kwh') is not None:
+                    if row.get('actual_ecodan_kwh') is not None:
                         measured += row['actual_ecodan_kwh']; measured_count += 1
+                        known_measured += row['actual_ecodan_kwh']; known_count += 1
+                    if row.get('actual_ecodan_kwh') is not None and row.get('remaining_electricity_kwh') is not None and row.get('total_electricity_kwh') is not None:
                         weather_kwh += row['remaining_electricity_kwh']; weather_count += 1
                         heat_e += row['heating_electricity_kwh']; heat_q += row['heating_thermal_kwh']
                         dhw_e += row['dhw_electricity_kwh']; dhw_q += row['dhw_thermal_kwh']
@@ -144,6 +198,7 @@ def period_forecasts(today: date, timezone: str, days: list[dict], records: list
                 current += timedelta(days=1)
             output.append({'label':label, 'start_date':start.isoformat(), 'end_date':end.isoformat(),
                            'actual_kwh':measured if measured_count else None, 'weather_kwh':weather_kwh if weather_count else None,
+                           'actual_known_kwh':known_measured if known_count else None, 'actual_known_days':known_count, 'actual_exclusion_reasons':exclusions,
                            'climate_kwh':climate_kwh if climate_count else None, 'projected_kwh':measured+weather_kwh+climate_kwh if not missing else None,
                            'forecast_heating_kwh':heat_e if weather_count or climate_count else None, 'forecast_dhw_kwh':dhw_e if weather_count or climate_count else None,
                            'forecast_heating_cop':heat_q/heat_e if heat_e else None, 'forecast_dhw_cop':dhw_q/dhw_e if dhw_e else None,
@@ -202,7 +257,8 @@ def daily_weather_forecast(items: list[dict], today: date, timezone: str, *, ind
         expected = (end-start).total_seconds()
         complete = abs(seconds-expected) < 0.001
         mean = sum(value*duration for value, duration in pieces)/seconds if seconds else None
-        weather_source = 'hourly'
+        weather_source = 'hourly_forecast' if complete else 'hourly_incomplete' if seconds else 'missing_weather'
+        weather_uncertainty = None
         low = min((v for v, _ in pieces), default=None) if complete else None
         high = max((v for v, _ in pieces), default=None) if complete else None
         if not complete and day in daily and (offset != 0 or today_cutoff is None):
@@ -217,7 +273,14 @@ def daily_weather_forecast(items: list[dict], today: date, timezone: str, *, ind
             mean = valid_number('temperature_mean')
             if mean is None:
                 mean = valid_number('temperature_avg')
-            weather_source = 'daily'
+            weather_source = 'daily_provider_mean' if mean is not None else 'daily_incomplete'
+            if low is not None and high is not None and low > high:
+                low, high, mean = None, None, None
+                weather_source = 'daily_invalid_min_max'
+            elif mean is None and low is not None and high is not None:
+                mean = (low + high) / 2
+                weather_source = 'daily_estimated_mean'
+                weather_uncertainty = 'Daily mean estimated from forecast minimum and maximum; additional uncertainty.'
             complete = mean is not None
             if complete:
                 pieces = [(mean, expected)]
@@ -227,7 +290,7 @@ def daily_weather_forecast(items: list[dict], today: date, timezone: str, *, ind
         dhw, dhw_cop, dhw_electricity = dhw_forecast(day, expected/full_seconds)
         heat_electricity = electricity(thermal, cop)
         result.append({"date": day.isoformat(), "weather_mean_c": mean if complete else None,
-                       "weather_min_c": low, "weather_max_c": high, "weather_source": weather_source,
+                       "weather_min_c": low, "weather_max_c": high, "weather_source": weather_source, "weather_uncertainty":weather_uncertainty,
                        "weather_coverage_seconds": seconds, "expected_seconds": expected,
                        "flow_temperature_c": None, "heating_thermal_kwh": thermal,
                        "heating_cop": cop, "heating_electricity_kwh": heat_electricity,
